@@ -258,9 +258,9 @@ export class WhalePlane {
       matTarget: new THREE.Matrix4(),
       matUpper: new THREE.Matrix4(),
       euler: new THREE.Euler(0, 0, 0, 'XYZ'),
-      // 在 -1.02 rad 后仰躯干局部系下映射到机身空间 (±0.35, -0.80, -0.48)，让肘部自然下垂微收不外撇成螳螂手
-      frontPoleL: new THREE.Vector3(0.35, -0.01, -0.94).normalize(),
-      frontPoleR: new THREE.Vector3(-0.35, -0.01, -0.94).normalize(),
+      // 在 -1.02 rad 后仰躯干局部系下精确对应机身纯垂直向下向量 (0, -1, 0)，确保肩-肘-爪处于垂直面内、俯视零折角彻底消除螳螂手
+      frontPoleL: new THREE.Vector3(0, -0.5234, -0.8521).normalize(),
+      frontPoleR: new THREE.Vector3(0, -0.5234, -0.8521).normalize(),
       hindPoleL: new THREE.Vector3(0.22, 0.48, 0.85).normalize(),
       hindPoleR: new THREE.Vector3(-0.22, 0.48, 0.85).normalize(),
       pawOffsetFront: CAT_BONE_DEFAULTS.frontLowerToPaw.clone(),
@@ -831,13 +831,13 @@ export class WhalePlane {
 
     this._steeringWheelSpinGroup = spinGroup;
 
-    // 在方向盘轮圈内后侧 3 点/9 点微靠下处挂上握持锚点，保留 ~88% 自然微屈臂长不僵直外撇
+    // 在方向盘轮圈 3 点/9 点正中内后侧挂上握持锚点（~95.9% 舒展臂长、肘部自然柔和下弯 ~19°，俯视笔直不撇成螳螂手）
     const gripA = new THREE.Object3D();
-    gripA.position.set(0.148, 0.022, 0.030);
+    gripA.position.set(0.152, 0.022, 0.0);
     spinGroup.add(gripA);
 
     const gripB = new THREE.Object3D();
-    gripB.position.set(-0.148, 0.022, 0.030);
+    gripB.position.set(-0.152, 0.022, 0.0);
     spinGroup.add(gripB);
 
     this.bodyGroup.updateMatrixWorld(true);

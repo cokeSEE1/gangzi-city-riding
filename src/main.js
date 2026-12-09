@@ -22,6 +22,9 @@ import { EconomySystem, SHARED_BIKE_CONFIG, SHARED_BIKES, VEHICLE_CATALOG } from
 import { VehicleShopUI } from './systems/VehicleShopUI.js';
 import { CityInteractions } from './systems/CityInteractions.js';
 import { GameFeelFX } from './systems/GameFeelFX.js';
+import { FEATURE_FLAGS, WORLD_CONFIG } from './config/world.config.js';
+import { SpatialHashGrid } from './world/SpatialHashGrid.js';
+import { PerfHUD } from './systems/PerfHUD.js';
 
 const app = document.getElementById('app');
 const statusBanner = document.getElementById('status-banner');
@@ -37,9 +40,22 @@ const btnReset = document.getElementById('btn-reset');
 const btnMute = document.getElementById('btn-mute');
 const btnTime = document.getElementById('btn-time');
 
+if (!FEATURE_FLAGS.enableFish && !FEATURE_FLAGS.enableDelivery) {
+  document.querySelector('.score-panel')?.classList.add('hidden');
+  const subtitle = document.querySelector('.subtitle');
+  if (subtitle) {
+    subtitle.textContent = '成都 1000×1000m 大世界 · 天府大道 / 锦江 / 二环高架 / 10 大地标骨架已开放';
+  }
+}
+
 const scene = new THREE.Scene();
-const BASE_FOV = 44;
-const camera = new THREE.PerspectiveCamera(BASE_FOV, window.innerWidth / window.innerHeight, 0.1, 360);
+const BASE_FOV = WORLD_CONFIG.camera.baseFov;
+const camera = new THREE.PerspectiveCamera(
+  BASE_FOV,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  WORLD_CONFIG.camera.groundFar
+);
 camera.position.set(2.2, 1.85, 3.6);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -109,14 +125,17 @@ controls.minDistance = 1.4;
 controls.maxDistance = 30;
 controls.enabled = false;
 
-// 200x200 治愈系大城市 + 4 家品牌外卖店 + 可进入逛车的 3D 刚子超级车行 4S 展厅 + 8 栋楼顾客
+// 城市底座 + 特性开关解耦（默认暂休品牌外卖店与外卖顾客，保留 4S 车行与全部载具）
 const world = createWorld(scene);
-const brandStores = createBrandStores(scene, world.colliders);
+const brandStores = FEATURE_FLAGS.enableBrandStores ? createBrandStores(scene, world.colliders) : null;
 const vehicleShop = createVehicleShopAndDock(scene, world.colliders, world.addGroundZone);
-if (world.interactions && Array.isArray(world.interactions.shops)) {
+if (brandStores && world.interactions && Array.isArray(world.interactions.shops)) {
   world.interactions.shops.push(...brandStores.interactiveShops);
 }
-const customerManager = new CustomerManager(scene);
+const customerManager = FEATURE_FLAGS.enableDelivery ? new CustomerManager(scene) : null;
+const spatialGrid = new SpatialHashGrid(WORLD_CONFIG.spatialGrid.cellSize);
+spatialGrid.insertStaticList(world.colliders, new Set(world.dynamicColliders || []));
+let lastColliderCandidates = 0;
 let timeOfDay = 'day';
 
 function applyBicycleTheme(bike, spec) {
@@ -179,14 +198,15 @@ ownedScooter.group.visible = false;
 const ownedCar = new DeliveryCar(scene, { position: new THREE.Vector3(0, world.getGroundHeight(0, -6.5), -6.5) });
 ownedCar.setVisible(false);
 
-const fishManager = new FishManager(scene, world.colliders, world.fishSpots);
+const fishManager = FEATURE_FLAGS.enableFish ? new FishManager(scene, world.colliders, world.fishSpots) : null;
+const perfHUD = FEATURE_FLAGS.enablePerfHUD ? new PerfHUD(document.body) : null;
 const sfx = new SoundFX();
 const particles = new ParticleSystem(scene, 160);
 const feelFX = new GameFeelFX(scene, camera, document.body);
 const minimap = new CityMinimap(document.body, {
   bounds: world.bounds,
   world,
-  brandStores: brandStores.stores,
+  brandStores: brandStores ? brandStores.stores : [],
   vehicleShop: VEHICLE_SHOP_CONFIG,
   size: 162,
   position: 'bottom-right'
@@ -211,7 +231,7 @@ const cityInteractions = new CityInteractions(scene, world.interactions, {
 let deliveryBonusScore = 0;
 function syncTotalScore() {
   if (statScore) {
-    statScore.textContent = `${fishManager.score + deliveryBonusScore}`;
+    statScore.textContent = `${(fishManager ? fishManager.score : 0) + deliveryBonusScore}`;
   }
 }
 
@@ -451,43 +471,45 @@ if (economy.equippedId) {
 }
 syncShopUI();
 
-const deliverySystem = new DeliveryGameSystem(scene, {
-  customerManager,
-  onOrderSpawn: (order) => {
-    setStatus(`📦 新外卖单：去【${order.storeName}】取「${order.itemName}」→ 送给【${order.building} · ${order.customerName}】`);
-  },
-  onPickup: (order) => {
-    sfx.playFishPickup(3);
-    const p = order.store.pickupPos;
-    const popPos = new THREE.Vector3(p.x, 1.4, p.z);
-    particles.emitSparkle(popPos, 16);
-    feelFX.popText(popPos, `📦 已取 ${order.itemName}!`, 'gold');
-    if (livingRig) livingRig.triggerReaction('fish');
-    const v = getActiveVehicle();
-    if (v && typeof v.triggerJoy === 'function') v.triggerJoy();
-    setStatus(`🛵 已拿到实体餐食【${order.itemName}】！快送到 ${order.building} · ${order.customerName} 手里！`);
-  },
-  onDeliver: (res) => {
-    economy.addMoney(res.reward, '外卖配送费');
-    syncShopUI();
-    deliveryBonusScore = res.earnings * 10;
-    syncTotalScore();
-    sfx.playMissionSuccess();
-    const cust = res.order.customer;
-    const popPos = new THREE.Vector3(cust.x, 2.1, cust.z);
-    particles.emitSparkle(popPos, 24);
-    feelFX.popText(popPos, cust.thanks || `送达! +¥${res.reward}`, 'mint');
-    cityInteractions.triggerDelivery(res.order.store.id);
-    if (livingRig) livingRig.triggerReaction('fish');
-    const v = getActiveVehicle();
-    if (v && typeof v.triggerJoy === 'function') v.triggerJoy();
-    const affordable = economy.getAffordableUnownedCount();
-    const shopTip = affordable > 0 ? ` · 🏪 可去西北角 4S 车行试坐买新车啦！` : '';
-    setStatus(
-      `🎉 外卖送达 +¥${res.reward}！钱包现有 ¥${economy.balance.toFixed(1)}（累计 ${res.completedCount}单 · ${res.rank}）${shopTip}`
-    );
-  }
-});
+const deliverySystem = FEATURE_FLAGS.enableDelivery
+  ? new DeliveryGameSystem(scene, {
+      customerManager,
+      onOrderSpawn: (order) => {
+        setStatus(`📦 新外卖单：去【${order.storeName}】取「${order.itemName}」→ 送给【${order.building} · ${order.customerName}】`);
+      },
+      onPickup: (order) => {
+        sfx.playFishPickup(3);
+        const p = order.store.pickupPos;
+        const popPos = new THREE.Vector3(p.x, 1.4, p.z);
+        particles.emitSparkle(popPos, 16);
+        feelFX.popText(popPos, `📦 已取 ${order.itemName}!`, 'gold');
+        if (livingRig) livingRig.triggerReaction('fish');
+        const v = getActiveVehicle();
+        if (v && typeof v.triggerJoy === 'function') v.triggerJoy();
+        setStatus(`🛵 已拿到实体餐食【${order.itemName}】！快送到 ${order.building} · ${order.customerName} 手里！`);
+      },
+      onDeliver: (res) => {
+        economy.addMoney(res.reward, '外卖配送费');
+        syncShopUI();
+        deliveryBonusScore = res.earnings * 10;
+        syncTotalScore();
+        sfx.playMissionSuccess();
+        const cust = res.order.customer;
+        const popPos = new THREE.Vector3(cust.x, 2.1, cust.z);
+        particles.emitSparkle(popPos, 24);
+        feelFX.popText(popPos, cust.thanks || `送达! +¥${res.reward}`, 'mint');
+        cityInteractions.triggerDelivery(res.order.store.id);
+        if (livingRig) livingRig.triggerReaction('fish');
+        const v = getActiveVehicle();
+        if (v && typeof v.triggerJoy === 'function') v.triggerJoy();
+        const affordable = economy.getAffordableUnownedCount();
+        const shopTip = affordable > 0 ? ` · 🏪 可去西北角 4S 车行试坐买新车啦！` : '';
+        setStatus(
+          `🎉 外卖送达 +¥${res.reward}！钱包现有 ¥${economy.balance.toFixed(1)}（累计 ${res.completedCount}单 · ${res.rank}）${shopTip}`
+        );
+      }
+    })
+  : null;
 
 const activeKeys = new Set();
 const EMPTY_KEYS = new Set();
@@ -627,7 +649,7 @@ function toggleTimeOfDay() {
   if (typeof world.setTimeOfDay === 'function') {
     world.setTimeOfDay(timeOfDay);
   }
-  brandStores.setNightMode(isSunset);
+  if (brandStores) brandStores.setNightMode(isSunset);
   vehicleShop.setNightMode(isSunset);
   sharedMeituanBike.setNightMode(isSunset);
   sharedHelloBike.setNightMode(isSunset);
@@ -639,7 +661,13 @@ function toggleTimeOfDay() {
   if (btnTime) {
     btnTime.textContent = isSunset ? '🌇 黄昏' : '☀️ 白天';
   }
-  setStatus(isSunset ? '落日黄昏模式 · 品牌门店、4S 实车展厅与车灯已全部点亮！' : '晴朗城市模式 · 刚子打工送外卖攒钱去 4S 店逛车提豪车！');
+  setStatus(
+    isSunset
+      ? '落日黄昏模式 · 城市街灯、4S 实车展厅与车灯已全部点亮！'
+      : FEATURE_FLAGS.enableDelivery
+        ? '晴朗城市模式 · 刚子打工送外卖攒钱去 4S 店逛车提豪车！'
+        : '晴朗探索模式 · 自由驾驶 4S 车行座驾或乘鲸鱼飞机俯瞰城市！'
+  );
 }
 
 function weldSplitNormals(geometry, tolerance = 1e-4) {
@@ -752,17 +780,24 @@ loader.load(
     controller = new CatController(catModelRef, {
       bounds: world.bounds,
       colliders: world.colliders,
+      queryColliders: (x, z) => {
+        const list = spatialGrid.query(x, z, WORLD_CONFIG.spatialGrid.queryRadiusWalk);
+        lastColliderCandidates = list.length;
+        return list;
+      },
       getGroundHeight: world.getGroundHeight,
       getExtraColliders: getWalkVehicleColliders,
       catRadius: 0.48
     });
-    const ord = deliverySystem.order;
+    const ord = deliverySystem ? deliverySystem.order : null;
     setStatus(
-      activeOwnedSpec
-        ? `刚子回归！钱包 ¥${economy.balance.toFixed(1)}，可随时走进西北角【刚子超级车行 4S】试坐逛新车！`
-        : ord
-          ? `刚子兜里只有 ¥${economy.balance.toFixed(1)}！先骑共享单车送外卖挣钱，再去西北角 4S 展厅进店逛车试坐、买了直接提车！`
-          : `刚子兜里只有 ¥${economy.balance.toFixed(1)}！去西北角【刚子超级车行 4S】可以进店试坐全部 9 款实车！`
+      !FEATURE_FLAGS.enableDelivery && !FEATURE_FLAGS.enableFish
+        ? `刚子探索模式就绪（外卖与小鱼干暂休）· 可去西北角 4S 车行试坐买车，或按 E 乘鲸鱼飞机（Space 爬升至 115m）！`
+        : activeOwnedSpec
+          ? `刚子回归！钱包 ¥${economy.balance.toFixed(1)}，可随时走进西北角【刚子超级车行 4S】试坐逛新车！`
+          : ord
+            ? `刚子兜里只有 ¥${economy.balance.toFixed(1)}！先骑共享单车送外卖挣钱，再去西北角 4S 展厅进店逛车试坐、买了直接提车！`
+            : `刚子兜里只有 ¥${economy.balance.toFixed(1)}！去西北角【刚子超级车行 4S】可以进店试坐全部 9 款实车！`
     );
   },
   undefined,
@@ -1003,8 +1038,8 @@ if (btnReset) {
     sharedMeituanBike.group.position.set(4.2, world.getGroundHeight(4.2, -3.6), -3.6);
     sharedMeituanBike.group.rotation.set(0, 0, 0);
     whalePlane.reset(world.getGroundHeight);
-    fishManager.reset();
-    deliverySystem.reset();
+    if (fishManager) fishManager.reset();
+    if (deliverySystem) deliverySystem.reset();
     deliveryBonusScore = 0;
     if (statFish) statFish.textContent = '0 / 15';
     syncTotalScore();
@@ -1023,8 +1058,23 @@ function animate() {
   const rawDt = Math.min(clock.getDelta(), 0.05);
   const { simDt: dt, fovDelta } = feelFX.update(rawDt, lastSpeedRatio, lastAirborne);
 
+  const frameActorPos = catModelRef ? getActiveActorPos() : null;
+  const actorAltitude =
+    mountedKey === 'whale_plane'
+      ? whalePlane.getAltitude()
+      : frameActorPos
+        ? frameActorPos.y
+        : 0;
+  const isAerial = actorAltitude >= WORLD_CONFIG.camera.aerialAltitudeThreshold;
+
   if (typeof world.update === 'function') {
-    world.update(dt, catModelRef ? getActiveActorPos() : null);
+    world.update(dt, frameActorPos, { isAerial });
+  }
+
+  const targetFar = isAerial ? WORLD_CONFIG.camera.aerialFar : WORLD_CONFIG.camera.groundFar;
+  if (Math.abs(camera.far - targetFar) > 1) {
+    camera.far = THREE.MathUtils.lerp(camera.far, targetFar, 1 - Math.exp(-3.5 * rawDt));
+    camera.updateProjectionMatrix();
   }
   if (showroomDriveWarnCooldown > 0) {
     showroomDriveWarnCooldown = Math.max(0, showroomDriveWarnCooldown - rawDt);
@@ -1055,7 +1105,8 @@ function animate() {
       // 展厅试坐模式：只能转方向盘/车把、按喇叭、喵叫，绝对不能开出去！
       for (const v of allDrivableVehicles) {
         if (v.group.visible) {
-          v.update(dt, { isMounted: false, keys: EMPTY_KEYS, colliders: world.colliders, ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
+          const vp = v.getPosition();
+          v.update(dt, { isMounted: false, keys: EMPTY_KEYS, colliders: spatialGrid.query(vp.x, vp.z, 6), ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
         }
       }
 
@@ -1111,14 +1162,22 @@ function animate() {
     } else if (currentActiveV) {
       for (const v of allDrivableVehicles) {
         if (v !== currentActiveV && v.group.visible) {
-          v.update(dt, { isMounted: false, keys: keysForSim, colliders: world.colliders, ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
+          const vp = v.getPosition();
+          v.update(dt, { isMounted: false, keys: keysForSim, colliders: spatialGrid.query(vp.x, vp.z, 6), ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
         }
       }
 
+      const activeVp = currentActiveV.getPosition();
+      const activeVehicleColliders = spatialGrid.query(
+        activeVp.x,
+        activeVp.z,
+        WORLD_CONFIG.spatialGrid.queryRadiusVehicle
+      );
+      lastColliderCandidates = activeVehicleColliders.length;
       const vState = currentActiveV.update(dt, {
         isMounted: true,
         keys: keysForSim,
-        colliders: world.colliders,
+        colliders: activeVehicleColliders,
         ramps: world.ramps || [],
         bounds: world.bounds,
         catModel: catModelRef,
@@ -1193,7 +1252,8 @@ function animate() {
     } else {
       for (const v of allDrivableVehicles) {
         if (v.group.visible) {
-          v.update(dt, { isMounted: false, keys: keysForSim, colliders: world.colliders, ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
+          const vp = v.getPosition();
+          v.update(dt, { isMounted: false, keys: keysForSim, colliders: spatialGrid.query(vp.x, vp.z, 6), ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
         }
       }
 
@@ -1305,44 +1365,51 @@ function animate() {
     }
 
     cityInteractions.update(dt, actorPos);
-    customerManager.update(dt, actorPos);
+    if (customerManager) {
+      customerManager.update(dt, actorPos);
+    }
 
-    const { mountTarget, mountOffset } = getFoodMountConfig();
-    const deliveryState = deliverySystem.update(dt, {
-      pos: actorPos,
-      y: actorPos.y,
-      mountTarget,
-      mountOffset
-    });
+    let deliveryState = { stage: 'idle', target: null };
+    if (deliverySystem) {
+      const { mountTarget, mountOffset } = getFoodMountConfig();
+      deliveryState = deliverySystem.update(dt, {
+        pos: actorPos,
+        y: actorPos.y,
+        mountTarget,
+        mountOffset
+      });
+    }
     ownedCar.setRoofTrayVisible(
       deliveryState.stage === 'deliver' &&
       mountedKey === 'owned' &&
       activeOwnedSpec?.category === 'car'
     );
 
-    const fishRes = fishManager.update(dt, actorPos, currentActiveV ? 1.55 : 1.20);
-    if (fishRes.collectedNow) {
-      sfx.playFishPickup(fishRes.combo);
-      if (livingRig) livingRig.triggerReaction('fish');
-      if (currentActiveV && typeof currentActiveV.triggerJoy === 'function') currentActiveV.triggerJoy();
-      if (fishRes.collectedPos) {
-        particles.emitSparkle(fishRes.collectedPos, 16);
-        const label = actorJumping ? `+${200 * fishRes.combo} 完美飞跃!` : `+${100 * fishRes.combo} 小鱼干!`;
-        feelFX.popText(fishRes.collectedPos, label, 'gold');
-      }
-      if (statFish) statFish.textContent = `${fishRes.count} / ${fishRes.total}`;
-      syncTotalScore();
-      if (statCombo) {
-        if (fishRes.combo > 1) {
-          statCombo.textContent = `x${fishRes.combo}`;
-          statCombo.classList.remove('hidden');
-        } else {
-          statCombo.classList.add('hidden');
+    if (fishManager) {
+      const fishRes = fishManager.update(dt, actorPos, currentActiveV ? 1.55 : 1.20);
+      if (fishRes.collectedNow) {
+        sfx.playFishPickup(fishRes.combo);
+        if (livingRig) livingRig.triggerReaction('fish');
+        if (currentActiveV && typeof currentActiveV.triggerJoy === 'function') currentActiveV.triggerJoy();
+        if (fishRes.collectedPos) {
+          particles.emitSparkle(fishRes.collectedPos, 16);
+          const label = actorJumping ? `+${200 * fishRes.combo} 完美飞跃!` : `+${100 * fishRes.combo} 小鱼干!`;
+          feelFX.popText(fishRes.collectedPos, label, 'gold');
         }
-      }
-      if (fishRes.allCollected) {
-        sfx.playMissionSuccess();
-        setStatus(`🎉 城市 15 条小鱼干全部收集完成！去 4S 展厅喜提保时捷 911 吧！`);
+        if (statFish) statFish.textContent = `${fishRes.count} / ${fishRes.total}`;
+        syncTotalScore();
+        if (statCombo) {
+          if (fishRes.combo > 1) {
+            statCombo.textContent = `x${fishRes.combo}`;
+            statCombo.classList.remove('hidden');
+          } else {
+            statCombo.classList.add('hidden');
+          }
+        }
+        if (fishRes.allCollected) {
+          sfx.playMissionSuccess();
+          setStatus(`🎉 城市 15 条小鱼干全部收集完成！去 4S 展厅喜提保时捷 911 吧！`);
+        }
       }
     }
 
@@ -1353,7 +1420,7 @@ function animate() {
       bikePos: mountedKey === 'shared_meituan' ? null : sharedMeituanBike.getPosition(),
       scooterPos: ownedV && mountedKey !== 'owned' ? ownedV.getPosition() : null,
       isMounted: Boolean(currentActiveV),
-      fishPositions: fishManager.getRemainingPositions(),
+      fishPositions: fishManager ? fishManager.getRemainingPositions() : [],
       missionTarget: deliveryState.target
     });
 
@@ -1416,6 +1483,16 @@ function animate() {
 
   particles.update(dt);
   renderer.render(scene, camera);
+  if (perfHUD) {
+    perfHUD.update(rawDt, renderer, {
+      altitude: actorAltitude,
+      isAerial,
+      colliderCandidates: lastColliderCandidates,
+      activeChunks: world.chunkManager?.activeCount ?? 0,
+      totalChunks: world.chunkManager?.totalCount ?? 0,
+      districtName: world.getDistrict && frameActorPos ? world.getDistrict(frameActorPos.x, frameActorPos.z).name : ''
+    });
+  }
 }
 animate();
 

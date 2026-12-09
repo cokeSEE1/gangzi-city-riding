@@ -1,13 +1,18 @@
 import * as THREE from 'three';
+import { FEATURE_FLAGS, WORLD_CONFIG } from '../config/world.config.js';
+import { ShadowController } from '../world/ShadowController.js';
+import { HeightSystem } from '../world/HeightSystem.js';
+import { createChengduWorld } from './createChengduWorld.js';
 
 /**
- * 《刚子城市骑行 3D》200×200 扩展版阳光外卖大都市
- * - 多环大道：中央广场 (0,0) + 十字主干道 + 内环大道 (±32) + 外环大道 (±66)
- * - 8 栋具名居民楼/写字楼（带醒目中文楼栋门牌），精准对接 8 位门口等待收外卖的顾客
- * - 预留 4 大品牌外卖门店核心黄金旺铺：肯德基 (-17,-17)、瑞幸 (-17,17)、喜茶 (17,17)、麦当劳 (49,-17)
- * - 喷泉广场 (16,-16)、4 座跳台、4 辆巡游小巴、日间/黄昏一键切换
+ * 《刚子城市骑行 3D》地图入口
+ * - 默认加载 1000×1000m 成都城市大世界（createChengduWorld）
+ * - 支持 ?legacy=1 一键切回旧版 200×200 阳光外卖大都市
  */
 export function createWorld(scene) {
+  if (!FEATURE_FLAGS.useLegacyMap) {
+    return createChengduWorld(scene);
+  }
   const WORLD_SIZE = 200;
   const BOUNDS = 92.0;
   const PLAZA_RADIUS = 11.0;
@@ -15,9 +20,12 @@ export function createWorld(scene) {
 
   const colliders = [];
   const ramps = [];
-  const groundZones = [];
+  const heightSystem = new HeightSystem();
   function addGroundZone(zone) {
-    if (zone) groundZones.push(zone);
+    heightSystem.addGroundZone(zone);
+  }
+  function addBridgeVolume(volume) {
+    heightSystem.addBridgeVolume(volume);
   }
 
   const worldRoot = new THREE.Group();
@@ -206,19 +214,14 @@ export function createWorld(scene) {
   const sunLight = new THREE.DirectionalLight(0xfff7e6, 1.42);
   sunLight.position.copy(sunDirOffset);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.width = 2048;
-  sunLight.shadow.mapSize.height = 2048;
-  sunLight.shadow.camera.near = 10;
-  sunLight.shadow.camera.far = 160;
-  const shadowExtent = 28;
-  sunLight.shadow.camera.left = -shadowExtent;
-  sunLight.shadow.camera.right = shadowExtent;
-  sunLight.shadow.camera.top = shadowExtent;
-  sunLight.shadow.camera.bottom = -shadowExtent;
+  sunLight.shadow.mapSize.width = WORLD_CONFIG.shadow.mapSize;
+  sunLight.shadow.mapSize.height = WORLD_CONFIG.shadow.mapSize;
   sunLight.shadow.bias = -0.00025;
   sunLight.shadow.normalBias = 0.012;
   worldRoot.add(sunLight);
   worldRoot.add(sunLight.target);
+  const shadowController = new ShadowController(sunLight, WORLD_CONFIG.shadow);
+  shadowController.setSunDirection(sunDirOffset);
 
   const sharedMats = {
     asphalt: new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.92, metalness: 0.02 }),
@@ -874,17 +877,13 @@ export function createWorld(scene) {
 
   let elapsed = 0;
 
-  function update(dt, focusPos = null) {
+  function update(dt, focusPos = null, { isAerial = false } = {}) {
     const safeDt = Math.min(Math.max(dt || 0, 0), 0.08);
     elapsed += safeDt;
 
-    // 动态跟随主角的 2048 阴影视锥（按 0.2m 像素格对齐，消除阴影边缘闪烁与浮空脱节）
+    // 大世界纹素吸附跟随阴影相机（支持地面 120m / 空中 340m 自动平滑切换）
     if (focusPos) {
-      const sx = Math.round(focusPos.x * 5) * 0.2;
-      const sz = Math.round(focusPos.z * 5) * 0.2;
-      sunLight.target.position.set(sx, 0, sz);
-      sunLight.position.set(sx + sunDirOffset.x, sunDirOffset.y, sz + sunDirOffset.z);
-      sunLight.target.updateMatrixWorld();
+      shadowController.update(focusPos, safeDt, isAerial);
     }
 
     for (const r of rippleRings) {
@@ -935,6 +934,7 @@ export function createWorld(scene) {
       sunDisc.position.set(-82, 26, -54); sunDiscMat.color.setHex(0xffb35c);
       hemiLight.color.setHex(0xffb280); hemiLight.groundColor.setHex(0x563d54); hemiLight.intensity = 0.62;
       sunDirOffset.set(-64, 28, -42);
+      shadowController.setSunDirection(sunDirOffset);
       sunLight.color.setHex(0xff9652); sunLight.intensity = 0.84;
       sunLight.position.copy(sunLight.target.position).add(sunDirOffset);
       windowMats[0].emissiveIntensity = 1.45; windowMats[1].emissiveIntensity = 1.15; windowMats[2].emissiveIntensity = 0.92;
@@ -948,6 +948,7 @@ export function createWorld(scene) {
       sunDisc.position.set(78, 86, 54); sunDiscMat.color.setHex(0xfff8d6);
       hemiLight.color.setHex(0xc2e8ff); hemiLight.groundColor.setHex(0xe8d5b8); hemiLight.intensity = 0.88;
       sunDirOffset.set(48, 72, 38);
+      shadowController.setSunDirection(sunDirOffset);
       sunLight.color.setHex(0xfff7e6); sunLight.intensity = 1.42;
       sunLight.position.copy(sunLight.target.position).add(sunDirOffset);
       windowMats[0].emissiveIntensity = 0.0; windowMats[1].emissiveIntensity = 0.0; windowMats[2].emissiveIntensity = 0.0;
@@ -971,10 +972,10 @@ export function createWorld(scene) {
     shops: []
   };
 
-  // 查询任意 (x, z) 处的实际地面顶面高度（柏油路 0 / 广场 0.045 / 白色人行道 0.14 / 喷泉台 0.185 / 展厅地板 0.18~0.195）
+  // 查询任意 (x, z, currentY) 处的实际地面/桥面顶面高度（接入多层 HeightSystem）
   const plazaR2 = (PLAZA_RADIUS + 0.25) * (PLAZA_RADIUS + 0.25);
   const fountainR2 = 5.2 * 5.2;
-  function getGroundHeight(x, z) {
+  heightSystem.setBaseHeightFn((x, z) => {
     let h = 0;
     if (x * x + z * z <= plazaR2) {
       h = 0.045;
@@ -996,23 +997,25 @@ export function createWorld(scene) {
     if (fdx * fdx + fdz * fdz <= fountainR2 && h < 0.185) {
       h = 0.185;
     }
-    for (let i = 0; i < groundZones.length; i++) {
-      const gz = groundZones[i];
-      if (x >= gz.minX && x <= gz.maxX && z >= gz.minZ && z <= gz.maxZ && gz.height > h) {
-        h = gz.height;
-      }
-    }
     return h;
+  });
+
+  function getGroundHeight(x, z, currentY = null) {
+    return heightSystem.getGroundHeight(x, z, currentY);
   }
 
   return {
     colliders,
+    dynamicColliders: buses.map((b) => b.collider),
     ramps,
     bounds: BOUNDS,
     fishSpots,
     interactions,
     getGroundHeight,
     addGroundZone,
+    addBridgeVolume,
+    heightSystem,
+    shadowController,
     update,
     setTimeOfDay
   };

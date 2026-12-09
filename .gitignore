@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.vite/
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+.env
+.env.local
+
+# 建模中间产物 / 原始大模型，不入库
+/backup/
+/raw_gangzi.glb
+*.blend1

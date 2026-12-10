@@ -494,30 +494,33 @@ export function createChengduWorld(scene) {
       worldRoot.add(bMesh);
     }
 
-    // 6 座跨江大桥（支持车辆直接平稳通过锦江）
+    // 6 座跨江大桥（支持车辆直接平稳通过锦江；安顺廊桥由 Blender 精雕三孔石拱 GLB 替换，不叠加平直灰桥板）
     for (const br of RIVER_BRIDGES) {
       const rx = getRiverCenterX(br.z);
       const spanX = M.riverHalfW * 2 + 12;
       const spanZ = br.halfLenZ * 2;
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.45, spanZ), sharedMats.concrete);
-      deck.position.set(rx, br.deckY - 0.225, br.z);
-      deck.receiveShadow = true;
-      deck.castShadow = true;
-      worldRoot.add(deck);
 
-      // 桥面沥青
-      const roadTop = new THREE.Mesh(new THREE.PlaneGeometry(spanX - 0.4, spanZ - 1.4), sharedMats.asphalt);
-      roadTop.rotation.x = -Math.PI / 2;
-      roadTop.position.set(rx, br.deckY + 0.015, br.z);
-      roadTop.receiveShadow = true;
-      worldRoot.add(roadTop);
+      if (br.id !== 'bridge_anshun') {
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.45, spanZ), sharedMats.concrete);
+        deck.position.set(rx, br.deckY - 0.225, br.z);
+        deck.receiveShadow = true;
+        deck.castShadow = true;
+        worldRoot.add(deck);
 
-      // 南北双侧护栏
-      for (const side of [-1, 1]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.85, 0.45), sharedMats.stoneLight);
-        rail.position.set(rx, br.deckY + 0.42, br.z + side * (br.halfLenZ - 0.25));
-        rail.castShadow = true;
-        worldRoot.add(rail);
+        // 桥面沥青
+        const roadTop = new THREE.Mesh(new THREE.PlaneGeometry(spanX - 0.4, spanZ - 1.4), sharedMats.asphalt);
+        roadTop.rotation.x = -Math.PI / 2;
+        roadTop.position.set(rx, br.deckY + 0.015, br.z);
+        roadTop.receiveShadow = true;
+        worldRoot.add(roadTop);
+
+        // 南北双侧护栏
+        for (const side of [-1, 1]) {
+          const rail = new THREE.Mesh(new THREE.BoxGeometry(spanX, 0.85, 0.45), sharedMats.stoneLight);
+          rail.position.set(rx, br.deckY + 0.42, br.z + side * (br.halfLenZ - 0.25));
+          rail.castShadow = true;
+          worldRoot.add(rail);
+        }
       }
 
       addGroundZone({
@@ -746,7 +749,7 @@ export function createChengduWorld(scene) {
   colliders.push({ x: FOUNTAIN_POS.x, z: FOUNTAIN_POS.z, radius: 2.8, height: 3.2, standable: false });
 
   // =========================================================================
-  // 7. 10×10 Chunk 流式加载：五大片区建筑群 + 银杏/竹海行道树 + 路灯
+  // 7. 5×5 大区块高合批流式加载（保持 10×10 确定性街区排布，Draw Calls 压低 65%+）
   // =========================================================================
   const chunkContainer = new THREE.Group();
   chunkContainer.name = 'ChengduChunks';
@@ -755,7 +758,9 @@ export function createChengduWorld(scene) {
     worldSize: M.worldSize,
     chunkSize: M.chunkSize,
     groundRadius: 320,
-    aerialRadius: 720,
+    aerialRadius: 560,
+    groundShadowRadius: 210,
+    aerialShadowRadius: 280,
   });
 
   // 确定性伪随机函数，保证每次启动城市排布完全一致
@@ -776,15 +781,22 @@ export function createChengduWorld(scene) {
   const lampBulbGeo = new THREE.SphereGeometry(0.24, 8, 6);
   const tmpColor = new THREE.Color();
 
+  // 按 5×5 渲染大区块归集 10×10 确定性生成的数据，确保每栋建筑/树木/路灯坐标 100% 不变
+  const renderBuckets = chunkManager.chunks.map((chunk) => ({
+    chunk,
+    buildings: [],
+    trees: [],
+    lamps: [],
+  }));
+
   for (let cx = 0; cx < 10; cx++) {
     for (let cz = 0; cz < 10; cz++) {
       const minX = -500 + cx * 100;
       const minZ = -500 + cz * 100;
-      const chunk = chunkManager.chunks[cx * 10 + cz];
-
-      const buildings = [];
-      const trees = [];
-      const lamps = [];
+      const rx = Math.min(chunkManager.gridCount - 1, Math.floor((cx * 100) / chunkManager.chunkSize));
+      const rz = Math.min(chunkManager.gridCount - 1, Math.floor((cz * 100) / chunkManager.chunkSize));
+      const bucket = renderBuckets[rx * chunkManager.gridCount + rz];
+      const { buildings, trees, lamps } = bucket;
 
       // 打破呆板 22m 均匀棋盘格：按片区密度、天际线高度场与留白口袋广场生成错落街区
       const centerDist = getChengduDistrict(minX + 50, minZ + 50);
@@ -911,81 +923,88 @@ export function createChengduWorld(scene) {
           }
         }
       }
+    }
+  }
 
-      // 1) 本 Chunk 15种精细建筑原型 + 近景细节套件（雨棚/店招/灯笼/屋顶设备）+ 街区石材人行道底板
-      if (buildings.length > 0) {
-        buildingFactory.populateChunkBuildings(chunk.group, chunk.detailGroup, buildings, colliders);
+  for (const { chunk, buildings, trees, lamps } of renderBuckets) {
+    // 1) 本 Chunk 15种精细建筑原型 + 近景细节套件（雨棚/店招/灯笼/屋顶设备）+ 街区石材人行道底板
+    if (buildings.length > 0) {
+      buildingFactory.populateChunkBuildings(chunk.group, chunk.detailGroup, buildings, colliders);
 
-        const urbanPads = buildings.filter((b) => b.distId !== 'north');
-        if (urbanPads.length > 0) {
-          const padInst = new THREE.InstancedMesh(unitBoxGeo, sidewalkPadMat, urbanPads.length);
-          padInst.receiveShadow = true;
-          for (let i = 0; i < urbanPads.length; i++) {
-            const b = urbanPads[i];
-            dummy.position.set(b.x, 0.06, b.z);
-            dummy.rotation.set(0, 0, 0);
-            dummy.scale.set(b.w + 5.6, 0.14, b.d + 5.6);
-            dummy.updateMatrix();
-            padInst.setMatrixAt(i, dummy.matrix);
-          }
-          padInst.instanceMatrix.needsUpdate = true;
-          chunk.group.add(padInst);
-        }
-        chunk.hasContent = true;
-      }
-
-      // 2) 本 Chunk 树木合批（2 Draw Calls: 树干 + 树冠）
-      if (trees.length > 0) {
-        const trunkInst = new THREE.InstancedMesh(trunkGeo, sharedMats.trunk, trees.length);
-        const crownInst = new THREE.InstancedMesh(crownGeo, sharedMats.foliage, trees.length);
-        crownInst.castShadow = true;
-        for (let i = 0; i < trees.length; i++) {
-          const tr = trees[i];
-          dummy.position.set(tr.x, 1.2 * tr.scale, tr.z);
+      const urbanPads = buildings.filter((b) => b.distId !== 'north');
+      if (urbanPads.length > 0) {
+        const padInst = new THREE.InstancedMesh(unitBoxGeo, sidewalkPadMat, urbanPads.length);
+        padInst.receiveShadow = true;
+        for (let i = 0; i < urbanPads.length; i++) {
+          const b = urbanPads[i];
+          dummy.position.set(b.x, 0.06, b.z);
           dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(tr.scale, tr.scale, tr.scale);
+          dummy.scale.set(b.w + 5.6, 0.14, b.d + 5.6);
           dummy.updateMatrix();
-          trunkInst.setMatrixAt(i, dummy.matrix);
-
-          dummy.position.set(tr.x, 3.2 * tr.scale, tr.z);
-          dummy.scale.set(tr.scale, tr.scale * 1.05, tr.scale);
-          dummy.updateMatrix();
-          crownInst.setMatrixAt(i, dummy.matrix);
-          tmpColor.setHex(tr.tint);
-          crownInst.setColorAt(i, tmpColor);
-
-          colliders.push({ x: tr.x, z: tr.z, radius: 0.65 * tr.scale, height: 4.0 * tr.scale, standable: false });
+          padInst.setMatrixAt(i, dummy.matrix);
         }
-        trunkInst.instanceMatrix.needsUpdate = true;
-        crownInst.instanceMatrix.needsUpdate = true;
-        if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
-        chunk.group.add(trunkInst, crownInst);
-        chunk.hasContent = true;
+        padInst.instanceMatrix.needsUpdate = true;
+        padInst.computeBoundingSphere();
+        chunk.group.add(padInst);
       }
+      chunk.hasContent = true;
+    }
 
-      // 3) 本 Chunk 路灯合批（2 Draw Calls: 灯杆 + 灯泡）
-      if (lamps.length > 0) {
-        const poleInst = new THREE.InstancedMesh(lampPoleGeo, sharedMats.darkIron, lamps.length);
-        const bulbInst = new THREE.InstancedMesh(lampBulbGeo, sharedMats.lampBulb, lamps.length);
-        for (let i = 0; i < lamps.length; i++) {
-          const [lx, lz] = lamps[i];
-          dummy.position.set(lx, 2.3, lz);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          poleInst.setMatrixAt(i, dummy.matrix);
+    // 2) 本 Chunk 树木合批（2 Draw Calls: 树干 + 树冠）
+    if (trees.length > 0) {
+      const trunkInst = new THREE.InstancedMesh(trunkGeo, sharedMats.trunk, trees.length);
+      const crownInst = new THREE.InstancedMesh(crownGeo, sharedMats.foliage, trees.length);
+      crownInst.castShadow = true;
+      for (let i = 0; i < trees.length; i++) {
+        const tr = trees[i];
+        dummy.position.set(tr.x, 1.2 * tr.scale, tr.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(tr.scale, tr.scale, tr.scale);
+        dummy.updateMatrix();
+        trunkInst.setMatrixAt(i, dummy.matrix);
 
-          dummy.position.set(lx, 4.65, lz);
-          dummy.updateMatrix();
-          bulbInst.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(tr.x, 3.2 * tr.scale, tr.z);
+        dummy.scale.set(tr.scale, tr.scale * 1.05, tr.scale);
+        dummy.updateMatrix();
+        crownInst.setMatrixAt(i, dummy.matrix);
+        tmpColor.setHex(tr.tint);
+        crownInst.setColorAt(i, tmpColor);
 
-          colliders.push({ x: lx, z: lz, radius: 0.28, height: 4.7, standable: false });
-        }
-        poleInst.instanceMatrix.needsUpdate = true;
-        bulbInst.instanceMatrix.needsUpdate = true;
-        chunk.group.add(poleInst, bulbInst);
-        chunk.hasContent = true;
+        colliders.push({ x: tr.x, z: tr.z, radius: 0.65 * tr.scale, height: 4.0 * tr.scale, standable: false });
       }
+      trunkInst.instanceMatrix.needsUpdate = true;
+      crownInst.instanceMatrix.needsUpdate = true;
+      if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+      trunkInst.computeBoundingSphere();
+      crownInst.computeBoundingSphere();
+      chunk.group.add(trunkInst, crownInst);
+      chunk.hasContent = true;
+    }
+
+    // 3) 本 Chunk 路灯合批（2 Draw Calls: 灯杆 + 灯泡）
+    if (lamps.length > 0) {
+      const poleInst = new THREE.InstancedMesh(lampPoleGeo, sharedMats.darkIron, lamps.length);
+      const bulbInst = new THREE.InstancedMesh(lampBulbGeo, sharedMats.lampBulb, lamps.length);
+      for (let i = 0; i < lamps.length; i++) {
+        const [lx, lz] = lamps[i];
+        dummy.position.set(lx, 2.3, lz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(lx, 4.65, lz);
+        dummy.updateMatrix();
+        bulbInst.setMatrixAt(i, dummy.matrix);
+
+        colliders.push({ x: lx, z: lz, radius: 0.28, height: 4.7, standable: false });
+      }
+      poleInst.instanceMatrix.needsUpdate = true;
+      bulbInst.instanceMatrix.needsUpdate = true;
+      poleInst.computeBoundingSphere();
+      bulbInst.computeBoundingSphere();
+      chunk.group.add(poleInst, bulbInst);
+      chunk.hasContent = true;
     }
   }
 
@@ -1006,7 +1025,7 @@ export function createChengduWorld(scene) {
     taikooli: 18,
     twin_towers: 93,
     jiaozi_ring: 19,
-    anshun_bridge: 21,
+    anshun_bridge: 26.5,
     panda_tower_339: 105,
     global_center: 33,
     kuanzhai_jinli: 20,

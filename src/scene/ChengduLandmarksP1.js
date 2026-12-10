@@ -5,8 +5,7 @@ import { buildOptimizedLandmarkGroup } from '../world/glbOptimizer.js';
 
 /**
  * 成都 10 大精雕地标 + 银杏飘叶与竹林氛围
- * - 9 大地标加载 Blender 精雕 GLB，统一通过 glbOptimizer 降级物理材质并按材质桶合并纯色子网格（大幅压低 Draw Calls）
- * - 安顺廊桥·九眼桥保持曲线飞檐重檐古廊桥程序化建模
+ * - 10 大地标全部加载 Blender 精雕 GLB，统一通过 glbOptimizer 降级物理材质并按材质桶合并纯色子网格（大幅压低 Draw Calls）
  */
 
 export const PHASE3_LANDMARK_IDS = new Set([
@@ -443,100 +442,52 @@ export function createChengduLandmarksP1(worldRoot, landmarks, colliders) {
   }
 
   // =========================================================================
-  // 4. 安顺廊桥 · 九眼桥 (anshun_bridge) — 真实三孔石拱 + 弧面飞檐重檐古廊桥
+  // 4. 安顺廊桥 · 九眼桥 (anshun_bridge) — 加载 Blender 精雕三孔石拱古廊桥 GLB 模型
   // =========================================================================
   const anshunLm = byId.get('anshun_bridge');
+  const anshunGlowMats = [];
   if (anshunLm) {
     const rx = getRiverCenterX(anshunLm.z);
     const ab = new THREE.Group();
-    ab.position.set(rx, 0.65, anshunLm.z);
+    ab.name = 'Anshun_Bridge_Landmark';
+    // 桥墩底略低于锦江水面 (-0.04)，确保稳固入水不悬空
+    ab.position.set(rx, -0.35, anshunLm.z);
     group.add(ab);
 
-    const spanX = 44;
-    const halfZ = 8.4;
+    gltfLoader.load(
+      '/models/anshun-bridge.glb',
+      (gltf) => {
+        const { group: model } = buildOptimizedLandmarkGroup(gltf.scene, {
+          name: 'Anshun_Bridge_GLB',
+          scale: 1.78,
+          classifyMaterial: (m) => {
+            const mName = m.name || '';
+            if (mName.includes('AB_Lantern')) {
+              return {
+                bucket: 'anshun_lantern',
+                preserveEmissive: true,
+                castShadow: false,
+                onMaterial: (mat) => {
+                  mat.emissiveIntensity = isSunsetMode ? 2.8 : 1.15;
+                  anshunGlowMats.push({ mat, day: 1.15, sunset: 2.8 });
+                },
+              };
+            }
+            return null;
+          },
+        });
 
-    for (const ax of [-13, 0, 13]) {
-      const arch = new THREE.Mesh(
-        new THREE.TorusGeometry(5.6, 0.85, 8, 20, Math.PI),
-        mats.stoneArch
-      );
-      arch.position.set(ax, -2.5, -halfZ - 0.1);
-      ab.add(arch);
+        ab.add(model);
+      },
+      undefined,
+      (err) => {
+        console.error('[ChengduLandmarksP1] 加载安顺廊桥 GLB 模型失败:', err);
+      }
+    );
 
-      const archS = arch.clone();
-      archS.position.z = halfZ + 0.1;
-      ab.add(archS);
-    }
-
-    const colGeo = new THREE.CylinderGeometry(0.32, 0.36, 6.2, 8);
-    const colCoords = [];
-    for (let x = -20; x <= 20; x += 4.0) {
-      colCoords.push([x, -halfZ], [x, halfZ]);
-    }
-    const colInst = new THREE.InstancedMesh(colGeo, mats.vermilion, colCoords.length);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < colCoords.length; i++) {
-      dummy.position.set(colCoords[i][0], 3.1, colCoords[i][1]);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      colInst.setMatrixAt(i, dummy.matrix);
-    }
-    colInst.instanceMatrix.needsUpdate = true;
-    ab.add(colInst);
-
-    for (const sz of [-halfZ - 0.18, halfZ + 0.18]) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(spanX - 2, 2.2, 0.22), mats.latticeWall);
-      wall.position.set(0, 1.35, sz);
-      ab.add(wall);
-
-      const eaveBeam = new THREE.Mesh(new THREE.BoxGeometry(spanX + 1.2, 0.78, 0.75), mats.vermilion);
-      eaveBeam.position.set(0, 6.25, sz);
-      ab.add(eaveBeam);
-    }
-
-    const wingRoofGeo = createCurvedChineseRoofGeo(spanX + 2.8, halfZ + 2.4, 3.8);
-    const wingRoof = new THREE.Mesh(wingRoofGeo, mats.roofTile);
-    wingRoof.position.set(0, 6.55, 0);
-    wingRoof.castShadow = true;
-    ab.add(wingRoof);
-
-    const wingRidge = new THREE.Mesh(new THREE.BoxGeometry(spanX + 2.4, 0.42, 0.48), mats.goldMetal);
-    wingRidge.position.set(0, 10.45, 0);
-    ab.add(wingRidge);
-
-    const midPavilion = new THREE.Mesh(new THREE.BoxGeometry(14.5, 4.2, 13.6), mats.latticeWall);
-    midPavilion.position.set(0, 10.2, 0);
-    ab.add(midPavilion);
-
-    const midRoofGeo = createCurvedChineseRoofGeo(17.5, 9.2, 3.6);
-    const midRoof = new THREE.Mesh(midRoofGeo, mats.roofTile);
-    midRoof.position.set(0, 12.1, 0);
-    midRoof.castShadow = true;
-    ab.add(midRoof);
-
-    const topRidge = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.55, 0.55), mats.goldMetal);
-    topRidge.position.set(0, 15.85, 0);
-    ab.add(topRidge);
-
-    const lanternGeo = new THREE.SphereGeometry(0.46, 8, 6);
-    const lanternCoords = [];
-    for (let x = -20; x <= 20; x += 4.0) {
-      lanternCoords.push([x, 5.55, -halfZ - 0.75], [x, 5.55, halfZ + 0.75]);
-    }
-    const lanternInst = new THREE.InstancedMesh(lanternGeo, mats.lanternGlow, lanternCoords.length);
-    for (let i = 0; i < lanternCoords.length; i++) {
-      dummy.position.set(lanternCoords[i][0], lanternCoords[i][1], lanternCoords[i][2]);
-      dummy.scale.set(0.85, 1.18, 0.85);
-      dummy.updateMatrix();
-      lanternInst.setMatrixAt(i, dummy.matrix);
-    }
-    lanternInst.instanceMatrix.needsUpdate = true;
-    ab.add(lanternInst);
-
-    const reflection = new THREE.Mesh(new THREE.PlaneGeometry(42, 24), mats.bridgeGoldReflect);
+    const reflection = new THREE.Mesh(new THREE.PlaneGeometry(46, 24), mats.bridgeGoldReflect);
     reflection.rotation.x = -Math.PI / 2;
-    reflection.position.set(0, -0.64, 0);
+    reflection.position.set(0, 0.34, 0);
     ab.add(reflection);
   }
 
@@ -943,6 +894,9 @@ export function createChengduLandmarksP1(worldRoot, landmarks, colliders) {
       item.mat.emissiveIntensity = isSunsetMode ? item.sunset : item.day;
     }
     for (const item of dongjiaoGlowMats) {
+      item.mat.emissiveIntensity = isSunsetMode ? item.sunset : item.day;
+    }
+    for (const item of anshunGlowMats) {
       item.mat.emissiveIntensity = isSunsetMode ? item.sunset : item.day;
     }
     for (const m of jiaoziCanopyMats) {

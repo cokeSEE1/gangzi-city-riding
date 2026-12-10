@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createBuildingFacadeMaterial } from './shaders/buildingFacadeShader.js';
 import { createChengduBuildingProps } from './ChengduBuildingProps.js';
-import { optimizeGlbParts } from './glbOptimizer.js';
+import { optimizeGlbParts, scheduleGlbTask } from './glbOptimizer.js';
 
 /**
  * 成都五大片区多原型 3D 建筑工厂（Batch 1 全面重构版）
@@ -250,6 +250,7 @@ export function createChengduBuildingFactory() {
   gltfLoader.load(
     '/models/financial-city-skyscraper.glb',
     (gltf) => {
+      scheduleGlbTask(() => {
       const { parts, dims } = optimizeGlbParts(gltf.scene, {
         classifyMaterial: (mat) => {
           const mName = mat.name || '';
@@ -295,10 +296,198 @@ export function createChengduBuildingFactory() {
         attachSouthGlbToChunk(entry.chunkGroup, entry.items);
       }
       pendingSouthGlbChunks.length = 0;
+      });
     },
     undefined,
     (err) => {
       console.error('[ChengduBuildingFactory] 加载金融城摩天楼 GLB 失败:', err);
+    }
+  );
+
+  // 金融城三阶错落退台总部大厦 GLB（南区 variant === 1，合并材质桶后按 Chunk InstancedMesh 合批）
+  let southTerracedHqParts = null;
+  let southTerracedHqDims = { w: 16.8, h: 31.3, d: 16.8 };
+  const southTerracedHqGlowMats = [];
+  const pendingSouthTerracedHqGlbChunks = [];
+
+  function attachSouthTerracedHqGlbToChunk(chunkGroup, items) {
+    if (!southTerracedHqParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of southTerracedHqParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 基座贴合人行道底板 (y=0.12)，按地块尺寸与天际线高度协调缩放
+        const sx = (it.w + 3.6) / southTerracedHqDims.w;
+        const sz = (it.d + 3.6) / southTerracedHqDims.d;
+        const sy = Math.max(it.h, 28) / southTerracedHqDims.h;
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(sx, sy, sz);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/financial-city-terraced-hq.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('MTB_Podium_Glass') || mName.includes('MTB_Railing_Glass')) {
+            return { bucket: 'terraced_glass', isGlass: true, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('MTB_Interior_WarmGlow') || mName.includes('MTB_Bollard_LightGlow') || mName.includes('MTB_Penthouse_WarmGlass')) {
+            const base = mat.emissiveIntensity ?? 1.4;
+            return {
+              bucket: 'terraced_warm_glow',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => southTerracedHqGlowMats.push({ mat: m, day: base, sunset: base * 1.9 }),
+            };
+          }
+          if (mName.includes('MTB_Tower_BlueGlass')) {
+            return {
+              bucket: 'terraced_curtain_glass',
+              preserveEmissive: true,
+              castShadow: true,
+              onMaterial: (m) => {
+                m.emissive = new THREE.Color(0x5288a8);
+                m.emissiveIntensity = currentTimeOfDay === 'sunset' ? 0.40 : 0.04;
+                southTerracedHqGlowMats.push({ mat: m, day: 0.04, sunset: 0.40 });
+              },
+            };
+          }
+          return null;
+        },
+      });
+
+      southTerracedHqDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      southTerracedHqParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of southTerracedHqGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingSouthTerracedHqGlbChunks) {
+        attachSouthTerracedHqGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingSouthTerracedHqGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载金融城三阶错落退台总部大厦 GLB 失败:', err);
+    }
+  );
+
+  // 金融城精雕椭圆弧面写字楼 GLB（南区 variant === 2，合并材质桶后按 Chunk InstancedMesh 合批）
+  let southOvalTowerParts = null;
+  let southOvalTowerDims = { w: 14.28, h: 23.8, d: 10.88 };
+  const southOvalTowerGlowMats = [];
+  const pendingSouthOvalGlbChunks = [];
+
+  function attachSouthOvalGlbToChunk(chunkGroup, items) {
+    if (!southOvalTowerParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of southOvalTowerParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const sx = (it.w + 3.2) / southOvalTowerDims.w;
+        const sz = (it.d + 3.2) / southOvalTowerDims.d;
+        const sy = Math.max(it.h, 28) / southOvalTowerDims.h;
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(sx, sy, sz);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/financial-city-oval-tower.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('OT_Glass_Canopy') || mName.includes('OT_Glass_Lobby')) {
+            return { bucket: 'oval_glass', isGlass: true, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('OT_Glass_Blue')) {
+            return { bucket: 'oval_curtain_glass', isGlass: true, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('OT_Interior_Warm') || mName.includes('OT_Lobby_Glow')) {
+            return {
+              bucket: 'oval_warm_glow',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => southOvalTowerGlowMats.push({ mat: m, day: 1.2, sunset: 2.6 }),
+            };
+          }
+          if (mName.includes('OT_Interior_Soft')) {
+            return {
+              bucket: 'oval_soft_glow',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => southOvalTowerGlowMats.push({ mat: m, day: 0.6, sunset: 1.6 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      southOvalTowerDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      southOvalTowerParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of southOvalTowerGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingSouthOvalGlbChunks) {
+        attachSouthOvalGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingSouthOvalGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载金融城椭圆弧面写字楼 GLB 失败:', err);
     }
   );
 
@@ -341,6 +530,7 @@ export function createChengduBuildingFactory() {
   gltfLoader.load(
     '/models/western-sichuan-house.glb',
     (gltf) => {
+      scheduleGlbTask(() => {
       const { parts, dims } = optimizeGlbParts(gltf.scene, {
         classifyMaterial: (mat) => {
           const mName = mat.name || '';
@@ -378,6 +568,7 @@ export function createChengduBuildingFactory() {
         attachWestGlbToChunk(entry.chunkGroup, entry.items);
       }
       pendingWestGlbChunks.length = 0;
+      });
     },
     undefined,
     (err) => {
@@ -424,6 +615,7 @@ export function createChengduBuildingFactory() {
   gltfLoader.load(
     '/models/chuanxi-two-story-house.glb',
     (gltf) => {
+      scheduleGlbTask(() => {
       const { parts, dims } = optimizeGlbParts(gltf.scene, {
         classifyMaterial: (mat) => {
           const mName = mat.name || '';
@@ -461,10 +653,88 @@ export function createChengduBuildingFactory() {
         attachWestBalconyGlbToChunk(entry.chunkGroup, entry.items);
       }
       pendingWestBalconyGlbChunks.length = 0;
+      });
     },
     undefined,
     (err) => {
       console.error('[ChengduBuildingFactory] 加载川西挑廊二层木构民居 GLB 失败:', err);
+    }
+  );
+
+  // 西区宽窄巷子·U型围合川西两层四合院 GLB（variant === 1，合并材质桶后按 Chunk InstancedMesh 合批）
+  let westCourtyardParts = null;
+  let westCourtyardDims = { w: 10.48, h: 7.45, d: 10.48 };
+  const westCourtyardGlowMats = [];
+  const pendingWestCourtyardGlbChunks = [];
+
+  function attachWestCourtyardGlbToChunk(chunkGroup, items) {
+    if (!westCourtyardParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of westCourtyardParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持青瓦歇山顶、东西厢房、院墙木门与竹景比例不畸变，底座紧贴人行道 (y=0.12)
+        const s = Math.min((it.w + 0.8) / westCourtyardDims.w, (it.d + 0.8) / westCourtyardDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/chuanxi-courtyard.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('Lantern_Glow')) {
+            return {
+              bucket: 'courtyard_lantern',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => westCourtyardGlowMats.push({ mat: m, day: 1.4, sunset: 3.2 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      westCourtyardDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      westCourtyardParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of westCourtyardGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingWestCourtyardGlbChunks) {
+        attachWestCourtyardGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingWestCourtyardGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载川西两层四合院 GLB 失败:', err);
     }
   );
 
@@ -507,6 +777,7 @@ export function createChengduBuildingFactory() {
   gltfLoader.load(
     '/models/chunxi-arcade-shophouse.glb',
     (gltf) => {
+      scheduleGlbTask(() => {
       const { parts, dims } = optimizeGlbParts(gltf.scene, {
         classifyMaterial: (mat) => {
           const mName = mat.name || '';
@@ -555,10 +826,654 @@ export function createChengduBuildingFactory() {
         attachCenterShophouseGlbToChunk(entry.chunkGroup, entry.items);
       }
       pendingCenterShophouseGlbChunks.length = 0;
+      });
     },
     undefined,
     (err) => {
       console.error('[ChengduBuildingFactory] 加载春熙路转角骑楼商住楼 GLB 失败:', err);
+    }
+  );
+
+  // 中区春熙路·退台商业综合体 GLB（variant === 0，合并材质桶后按 Chunk InstancedMesh 合批）
+  let centerMallParts = null;
+  let centerMallDims = { w: 17.3, h: 18.6, d: 17.3 };
+  const centerMallGlowMats = [];
+  const pendingCenterMallGlbChunks = [];
+
+  function attachCenterMallGlbToChunk(chunkGroup, items) {
+    if (!centerMallParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of centerMallParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持石材裙楼、双跑室外楼梯、条纹雨棚与屋顶玻璃中庭比例协调，底座紧贴人行道 (y=0.12)
+        const s = Math.min((it.w + 1.4) / centerMallDims.w, (it.d + 1.4) / centerMallDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/chunxi-boutique-mall.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('Mall_Mat_Glass_Railing') || mName.includes('Mall_Mat_Glass_Skylight')) {
+            return { bucket: 'mall_glass', isGlass: true, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('Mall_Mat_Glass_Blue')) {
+            return {
+              bucket: 'mall_curtain_glass',
+              preserveEmissive: true,
+              castShadow: true,
+              onMaterial: (m) => {
+                m.emissive = new THREE.Color(0x4b7f9e);
+                m.emissiveIntensity = currentTimeOfDay === 'sunset' ? 0.38 : 0.04;
+                centerMallGlowMats.push({ mat: m, day: 0.04, sunset: 0.38 });
+              },
+            };
+          }
+          if (mName.includes('Mall_Mat_Lightbox_Glow') || mName.includes('Mall_Mat_Sconce_Glow')) {
+            return {
+              bucket: 'mall_sign',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => centerMallGlowMats.push({ mat: m, day: 1.0, sunset: 2.6 }),
+            };
+          }
+          if (mName.includes('Mall_Mat_Interior_Glow')) {
+            return {
+              bucket: 'mall_interior',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => centerMallGlowMats.push({ mat: m, day: 0.55, sunset: 1.85 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      centerMallDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      centerMallParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of centerMallGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingCenterMallGlbChunks) {
+        attachCenterMallGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingCenterMallGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载春熙路退台商业综合体 GLB 失败:', err);
+    }
+  );
+
+  // 中区春熙路·L型转角百货楼（带曲面发光大屏）GLB（variant === 2，合并材质桶后按 Chunk InstancedMesh 合批）
+  let centerCornerMallParts = null;
+  let centerCornerMallDims = { w: 13.86, h: 14.43, d: 13.86 };
+  const centerCornerMallGlowMats = [];
+  const pendingCenterCornerMallGlbChunks = [];
+
+  function attachCenterCornerMallGlbToChunk(chunkGroup, items) {
+    if (!centerCornerMallParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of centerCornerMallParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持L形转角石材立面、曲面LED大屏、条纹遮阳篷与屋顶露台比例协调，底座紧贴人行道 (y=0.12)
+        const s = Math.min((it.w + 1.2) / centerCornerMallDims.w, (it.d + 1.2) / centerCornerMallDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/chunxi-corner-mall.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('CM_Mat_Billboard_Screen')) {
+            return {
+              separate: true,
+              castShadow: false,
+              receiveShadow: false,
+              onMaterial: (m) => centerCornerMallGlowMats.push({ mat: m, day: 0.95, sunset: 1.9 }),
+            };
+          }
+          if (mName.includes('CM_Mat_Skylight_Glass')) {
+            return { bucket: 'cm_skylight', isGlass: true, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('CM_Mat_Glass')) {
+            return {
+              bucket: 'cm_glass',
+              preserveEmissive: true,
+              castShadow: true,
+              onMaterial: (m) => {
+                m.emissive = new THREE.Color(0x4b7f9e);
+                m.emissiveIntensity = currentTimeOfDay === 'sunset' ? 0.36 : 0.04;
+                centerCornerMallGlowMats.push({ mat: m, day: 0.04, sunset: 0.36 });
+              },
+            };
+          }
+          if (mName.includes('CM_Mat_Lamp_Glow')) {
+            return {
+              bucket: 'cm_lamp',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => centerCornerMallGlowMats.push({ mat: m, day: 1.2, sunset: 3.0 }),
+            };
+          }
+          if (mName.includes('CM_Mat_Interior_Glow')) {
+            return {
+              bucket: 'cm_interior',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => centerCornerMallGlowMats.push({ mat: m, day: 0.55, sunset: 1.85 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      centerCornerMallDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      centerCornerMallParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of centerCornerMallGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingCenterCornerMallGlbChunks) {
+        attachCenterCornerMallGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingCenterCornerMallGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载春熙路L型转角百货楼 GLB 失败:', err);
+    }
+  );
+
+  // 东区猛追湾东郊记忆·苏式红砖烟囱厂房 GLB（variant === 1，合并材质桶后按 Chunk InstancedMesh 合批）
+  let eastFactoryParts = null;
+  let eastFactoryDims = { w: 7.1, h: 10.68, d: 7.7 };
+  const eastFactoryGlowMats = [];
+  const pendingEastFactoryGlbChunks = [];
+
+  function attachEastFactoryGlbToChunk(chunkGroup, items) {
+    if (!eastFactoryParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of eastFactoryParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持红砖比例与圆柱烟囱不畸变，底座人行道贴合地面 (y=0.12)
+        const s = Math.min((it.w + 1.2) / eastFactoryDims.w, (it.d + 1.2) / eastFactoryDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/east-brick-chimney-factory.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('Factory_Mat_Glass')) {
+            return {
+              bucket: 'east_factory_glass',
+              preserveEmissive: true,
+              castShadow: true,
+              onMaterial: (m) => {
+                m.emissive = new THREE.Color(0xffcf70);
+                m.emissiveIntensity = currentTimeOfDay === 'sunset' ? 0.58 : 0.04;
+                eastFactoryGlowMats.push({ mat: m, day: 0.04, sunset: 0.58 });
+              },
+            };
+          }
+          if (mName.includes('Factory_Mat_LampGlow')) {
+            return {
+              bucket: 'east_factory_lamp',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => eastFactoryGlowMats.push({ mat: m, day: 1.4, sunset: 3.2 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      eastFactoryDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      eastFactoryParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of eastFactoryGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingEastFactoryGlbChunks) {
+        attachEastFactoryGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingEastFactoryGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载东区红砖烟囱厂房 GLB 失败:', err);
+    }
+  );
+
+  // 东区猛追湾东郊记忆·锯齿天窗红砖大厂房 GLB（variant === 0，合并材质桶后按 Chunk InstancedMesh 合批）
+  let eastSawtoothParts = null;
+  let eastSawtoothDims = { w: 11.7, h: 7.57, d: 14.97 };
+  const eastSawtoothGlowMats = [];
+  const pendingEastSawtoothGlbChunks = [];
+
+  function attachEastSawtoothGlbToChunk(chunkGroup, items) {
+    if (!eastSawtoothParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of eastSawtoothParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持四跨锯齿天窗、红砖拱窗、玻璃雨棚串灯与人行道底座比例协调，底座紧贴地面 (y=0.12)
+        const s = Math.min((it.w + 1.2) / eastSawtoothDims.w, (it.d + 1.2) / eastSawtoothDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/east-sawtooth-brick-factory.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('Sawtooth_Mat_Glass')) {
+            return { bucket: 'east_sawtooth_glass', isGlass: true, opacity: 0.34, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('Sawtooth_Mat_WarmBulb')) {
+            return {
+              bucket: 'east_sawtooth_bulb',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => eastSawtoothGlowMats.push({ mat: m, day: 1.5, sunset: 3.4 }),
+            };
+          }
+          if (mName.includes('Sawtooth_Mat_InteriorGlow')) {
+            return {
+              bucket: 'east_sawtooth_intglow',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => eastSawtoothGlowMats.push({ mat: m, day: 0.9, sunset: 2.4 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      eastSawtoothDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      eastSawtoothParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of eastSawtoothGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingEastSawtoothGlbChunks) {
+        attachEastSawtoothGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingEastSawtoothGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载东区锯齿天窗红砖大厂房 GLB 失败:', err);
+    }
+  );
+
+  // 东区猛追湾东郊记忆·集装箱文创错拼 Loft（咖啡馆）GLB（variant === 2，合并材质桶后按 Chunk InstancedMesh 合批）
+  let eastContainerLoftParts = null;
+  let eastContainerLoftDims = { w: 10.0, h: 5.58, d: 9.05 };
+  const eastContainerLoftGlowMats = [];
+  const pendingEastContainerLoftGlbChunks = [];
+
+  function attachEastContainerLoftGlbToChunk(chunkGroup, items) {
+    if (!eastContainerLoftParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of eastContainerLoftParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持集装箱波纹板、木露台与钢楼梯比例不畸变，底座紧贴人行道 (y=0.12)
+        const s = Math.min((it.w + 1.2) / eastContainerLoftDims.w, (it.d + 1.2) / eastContainerLoftDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/east-container-loft.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('CC_Mat_Glass_GLTF')) {
+            return { bucket: 'east_loft_glass', isGlass: true, opacity: 0.30, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('CC_Mat_Warm_Bulb')) {
+            return {
+              bucket: 'east_loft_bulb',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => eastContainerLoftGlowMats.push({ mat: m, day: 1.5, sunset: 3.6 }),
+            };
+          }
+          if (mName.includes('CC_Mat_Interior_Wall')) {
+            return {
+              bucket: 'east_loft_interior',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => {
+                m.emissive = new THREE.Color(0xffcf86);
+                m.emissiveIntensity = currentTimeOfDay === 'sunset' ? 0.65 : 0.08;
+                eastContainerLoftGlowMats.push({ mat: m, day: 0.08, sunset: 0.65 });
+              },
+            };
+          }
+          return null;
+        },
+      });
+
+      eastContainerLoftDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      eastContainerLoftParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of eastContainerLoftGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingEastContainerLoftGlbChunks) {
+        attachEastContainerLoftGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingEastContainerLoftGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载东区集装箱文创错拼 Loft GLB 失败:', err);
+    }
+  );
+
+  // 北区熊猫竹海·架空竹木生态驿站 GLB（variant === 0，合并材质桶后按 Chunk InstancedMesh 合批）
+  let northStationParts = null;
+  let northStationDims = { w: 4.52, h: 5.28, d: 4.52 };
+  const northStationGlowMats = [];
+  const pendingNorthStationGlbChunks = [];
+
+  function attachNorthStationGlbToChunk(chunkGroup, items) {
+    if (!northStationParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of northStationParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持石阶基座、架空木柱、竹栏杆、胶囊木窗与木瓦屋顶比例不畸变，底座贴合地面 (y=0.12)
+        const s = Math.min((it.w + 0.8) / northStationDims.w, (it.d + 0.8) / northStationDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/north-bamboo-stilt-station.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        rotationY: -Math.PI * 0.5,
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('BP_Window_Glass')) {
+            return { bucket: 'bp_glass', isGlass: true, opacity: 0.28, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('BP_Lantern_Paper')) {
+            return {
+              bucket: 'bp_lantern',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => northStationGlowMats.push({ mat: m, day: 1.35, sunset: 3.0 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      northStationDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      northStationParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of northStationGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingNorthStationGlbChunks) {
+        attachNorthStationGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingNorthStationGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载北区架空竹木生态驿站 GLB 失败:', err);
+    }
+  );
+
+  // 北区熊猫竹海·错层林间熊猫民宿小院 GLB（variant === 2，合并材质桶后按 Chunk InstancedMesh 合批）
+  let northHomestayParts = null;
+  let northHomestayDims = { w: 8.2, h: 6.1, d: 8.2 };
+  const northHomestayGlowMats = [];
+  const pendingNorthHomestayGlbChunks = [];
+
+  function attachNorthHomestayGlbToChunk(chunkGroup, items) {
+    if (!northHomestayParts || !items.length) return;
+    const worldMat = new THREE.Matrix4();
+    const finalMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const upAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const part of northHomestayParts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, items.length);
+      inst.castShadow = part.castShadow;
+      inst.receiveShadow = part.receiveShadow;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        // 等比缩放到地块范围，保持二层错层木屋、熊猫门徽、露台、石砌围边与翠竹比例不畸变，底座紧贴地面 (y=0.12)
+        const s = Math.min((it.w + 0.8) / northHomestayDims.w, (it.d + 0.8) / northHomestayDims.d);
+        pos.set(it.x, 0.12, it.z);
+        quat.setFromAxisAngle(upAxis, it.rotY || 0);
+        scl.set(s, s, s);
+        worldMat.compose(pos, quat, scl);
+        finalMat.multiplyMatrices(worldMat, part.localMatrix);
+        inst.setMatrixAt(i, finalMat);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      chunkGroup.add(inst);
+    }
+  }
+
+  gltfLoader.load(
+    '/models/panda-homestay-courtyard.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+      const { parts, dims } = optimizeGlbParts(gltf.scene, {
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('PH_Lantern_Glow')) {
+            return {
+              bucket: 'ph_lantern',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => northHomestayGlowMats.push({ mat: m, day: 1.35, sunset: 3.1 }),
+            };
+          }
+          if (mName.includes('PH_Window_WarmGlow')) {
+            return {
+              bucket: 'ph_window',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => northHomestayGlowMats.push({ mat: m, day: 0.45, sunset: 1.95 }),
+            };
+          }
+          return null;
+        },
+      });
+
+      northHomestayDims = {
+        w: Math.max(dims.w, 1),
+        h: Math.max(dims.h, 1),
+        d: Math.max(dims.d, 1),
+      };
+      northHomestayParts = parts;
+      const isSunset = currentTimeOfDay === 'sunset';
+      for (const item of northHomestayGlowMats) {
+        item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+      }
+      for (const entry of pendingNorthHomestayGlbChunks) {
+        attachNorthHomestayGlbToChunk(entry.chunkGroup, entry.items);
+      }
+      pendingNorthHomestayGlbChunks.length = 0;
+      });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduBuildingFactory] 加载北区熊猫民宿小院 GLB 失败:', err);
     }
   );
 
@@ -698,9 +1613,20 @@ export function createChengduBuildingFactory() {
     const pillars = [];
     const containerItems = [];
     const southGlbTowers = [];
+    const southGlbTerracedHqs = [];
+    const southGlbOvalTowers = [];
     const westGlbHouses = [];
     const westGlbBalconyHouses = [];
+    const westGlbCourtyards = [];
     const centerGlbShophouses = [];
+    const centerGlbMalls = [];
+    const centerGlbCornerMalls = [];
+    const eastGlbSawtooths = [];
+    const eastGlbFactories = [];
+    const eastGlbContainerLofts = [];
+
+    const northGlbStations = [];
+    const northGlbHomestays = [];
 
     const detailItems = { awnings: [], signs: [], lanterns: [], roofUnits: [] };
 
@@ -721,59 +1647,25 @@ export function createChengduBuildingFactory() {
 
       if (b.distId === 'center') {
         if (variant === 0) {
-          // 0. 退台商业综合体：宽裙房 + 缩进主塔 + 顶部发光冠
-          const ph = 4.2;
-          pushBox(podiumItems, b.x, ph * 0.5, b.z, b.w + 1.4, ph, b.d + 1.4, rotY, 0xffffff);
-          pushBox(bodyByDist.center, b.x, b.h * 0.5, b.z, b.w * 0.86, b.h, b.d * 0.86, rotY, tint);
-          pushBox(crownBoxes, b.x, b.h + 1.2, b.z, b.w * 0.62, 2.4, b.d * 0.62, rotY, 0xffffff);
-          detailItems.roofUnits.push({ x: b.x + 1.2, y: b.h + 2.4, z: b.z, rotY, scale: 0.9 });
+          // 0. 春熙路退台商业综合体（Blender 精雕 GLB InstancedMesh 合批，自带两层石材裙楼、条纹雨棚、双跑室外楼梯与屋顶玻璃中庭）
+          centerGlbMalls.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         } else if (variant === 1) {
           // 1. 春熙路转角骑楼商住洋楼（Blender 精雕 GLB InstancedMesh 合批，自带骑楼柱廊、条纹雨棚、竖向灯箱与屋顶露台）
           centerGlbShophouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         } else {
-          // 2. L 型转角百货楼：主翼 + 副翼错落 + 转角发光大屏
-          const ph = 3.8;
-          pushBox(podiumItems, b.x, ph * 0.5, b.z, b.w + 1.0, ph, b.d + 1.0, rotY, 0xffffff);
-          const p1 = toWorld(-b.w * 0.16, 0);
-          pushBox(bodyByDist.center, p1.wx, b.h * 0.5, p1.wz, b.w * 0.64, b.h, b.d * 0.94, rotY, tint);
-          const p2 = toWorld(b.w * 0.18, -b.d * 0.16);
-          pushBox(bodyByDist.center, p2.wx, b.h * 0.36, p2.wz, b.w * 0.56, b.h * 0.72, b.d * 0.62, rotY, tint);
-          const scr = toWorld(b.w * 0.46, b.d * 0.32);
-          pushBox(screenItems, scr.wx, 6.2, scr.wz, 3.8, 4.4, 0.45, rotY + Math.PI * 0.25, 0xffffff);
-          detailItems.roofUnits.push({ x: p1.wx, y: b.h, z: p1.wz, rotY, scale: 1.0 });
-        }
-
-        // 春熙路沿街雨棚与成都竖向店招（variant === 1 的 GLB 已自带雨棚与灯箱招牌，避免重复叠加）
-        if (variant !== 1) {
-          const front = toWorld(0, b.d * 0.5 + 0.45);
-          detailItems.awnings.push({ x: front.wx, y: 3.4, z: front.wz, rotY, scaleX: Math.min(2.4, b.w * 0.22), colorIdx: idx });
-          const signPos = toWorld(b.w * 0.34, b.d * 0.5 + 0.15);
-          detailItems.signs.push({ x: signPos.wx, y: 5.6 + (idx % 3) * 1.4, z: signPos.wz, rotY, tileIdx: idx * 3 + 1 });
+          // 2. 春熙路 L 型转角百货楼（Blender 精雕 GLB InstancedMesh 合批，自带曲面发光大屏、条纹遮阳篷、退台露台与屋顶设备）
+          centerGlbCornerMalls.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         }
       } else if (b.distId === 'south') {
         if (variant === 0) {
           // 3. 金融城精雕八角切面摩天楼（Blender GLB InstancedMesh 合批）
           southGlbTowers.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+        } else if (variant === 2) {
+          // 5. 金融城精雕椭圆弧面写字楼（Blender GLB InstancedMesh 合批，自带石材裙楼、玻璃雨棚、14层银边椭圆塔楼、暖光顶层阁楼与绿化花坛）
+          southGlbOvalTowers.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         } else {
-          const ph = 4.6;
-          pushBox(podiumItems, b.x, ph * 0.5, b.z, b.w + 1.6, ph, b.d + 1.6, rotY, 0xffffff);
-          if (variant === 1) {
-            // 4. 三阶错落退台总部大厦
-            const h1 = b.h * 0.48;
-            const h2 = b.h * 0.34;
-            const h3 = b.h * 0.26;
-            pushBox(bodyByDist.south, b.x, h1 * 0.5, b.z, b.w, h1, b.d, rotY, tint);
-            const p2 = toWorld(b.w * 0.08, -b.d * 0.06);
-            pushBox(bodyByDist.south, p2.wx, h1 + h2 * 0.5, p2.wz, b.w * 0.78, h2, b.d * 0.78, rotY, tint);
-            const p3 = toWorld(-b.w * 0.06, b.d * 0.06);
-            pushBox(bodyByDist.south, p3.wx, h1 + h2 + h3 * 0.5, p3.wz, b.w * 0.56, h3, b.d * 0.56, rotY, tint);
-            pushBox(crownBoxes, p3.wx, h1 + h2 + h3 + 0.9, p3.wz, b.w * 0.52, 1.8, b.d * 0.52, rotY, 0xffffff);
-          } else {
-            // 5. 椭圆弧面写字楼
-            cylTowers.push({ x: b.x, y: b.h * 0.5, z: b.z, w: b.w * 0.96, h: b.h, d: b.d * 0.78, rotY, colorHex: tint });
-            cylTowers.push({ x: b.x, y: b.h + 2.2, z: b.z, w: b.w * 0.74, h: 4.4, d: b.d * 0.58, rotY, colorHex: 0xcbe8ff });
-            detailItems.roofUnits.push({ x: b.x, y: b.h + 4.4, z: b.z, rotY, scale: 1.0 });
-          }
+          // 4. 金融城三阶错落退台总部大厦（Blender 精雕 GLB InstancedMesh 合批，自带深色石材裙楼、空中露台绿植与屋顶玻璃阳光房）
+          southGlbTerracedHqs.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         }
       } else if (b.distId === 'west') {
         if (variant === 0) {
@@ -783,82 +1675,32 @@ export function createChengduBuildingFactory() {
           // 8. 川西挑廊二层木构民居/茶楼（Blender 精雕 GLB InstancedMesh 合批，自带二层挑廊、红灯笼与竹盆）
           westGlbBalconyHouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         } else {
-          // 7. U 型围合川西四合院
-          const wingH = Math.max(4.6, b.h * 0.72);
-          const back = toWorld(0, -b.d * 0.28);
-          pushBox(bodyByDist.west, back.wx, wingH * 0.5, back.wz, b.w, wingH, b.d * 0.42, rotY, tint);
-          pitchedRoofs.push({ x: back.wx, y: wingH, z: back.wz, w: b.w * 1.04, h: 2.4, d: b.d * 0.46, rotY, distId: 'west' });
-          for (const sx of [-1, 1]) {
-            const side = toWorld(sx * b.w * 0.34, b.d * 0.14);
-            pushBox(bodyByDist.west, side.wx, wingH * 0.45, side.wz, b.w * 0.32, wingH * 0.9, b.d * 0.56, rotY, tint);
-            pitchedRoofs.push({ x: side.wx, y: wingH * 0.9, z: side.wz, w: b.w * 0.35, h: 1.8, d: b.d * 0.58, rotY: rotY + Math.PI * 0.5, distId: 'west' });
-          }
-          // 院门矮墙
-          const gate = toWorld(0, b.d * 0.44);
-          pushBox(woodItems, gate.wx, 1.4, gate.wz, b.w * 0.46, 2.8, 0.65, rotY, 0xffffff);
-
-          // 宽窄老城挂红灯笼 + 茶楼木牌
-          for (const lx of [-b.w * 0.32, 0, b.w * 0.32]) {
-            const lp = toWorld(lx, b.d * 0.52);
-            detailItems.lanterns.push({ x: lp.wx, y: Math.min(b.h - 0.2, 4.4), z: lp.wz });
-          }
-          if (idx % 2 === 0) {
-            const sp = toWorld(-b.w * 0.36, b.d * 0.5 + 0.12);
-            detailItems.signs.push({ x: sp.wx, y: 4.2, z: sp.wz, rotY, tileIdx: (idx * 5) % 16 });
-          }
+          // 7. U 型围合川西两层四合院（Blender 精雕 GLB InstancedMesh 合批，自带正房、东西厢房、木栅院门、石水井、翠竹与红灯笼）
+          westGlbCourtyards.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         }
       } else if (b.distId === 'east') {
         if (variant === 0) {
-          // 9. 锯齿天窗红砖大厂房
-          pushBox(bodyByDist.east, b.x, b.h * 0.5, b.z, b.w, b.h, b.d, rotY, tint);
-          sawtoothRoofs.push({ x: b.x, y: b.h, z: b.z, w: b.w, h: 2.8, d: b.d, rotY, distId: 'east' });
+          // 9. 锯齿天窗红砖大厂房（Blender 精雕 GLB InstancedMesh 合批，自带四跨锯齿天窗、红砖拱窗、玻璃雨棚串灯与屋顶烟囱管道）
+          eastGlbSawtooths.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         } else if (variant === 1) {
-          // 10. 苏式红砖烟囱厂区
-          pushBox(bodyByDist.east, b.x, b.h * 0.5, b.z, b.w * 0.92, b.h, b.d * 0.88, rotY, tint);
-          const chPos = toWorld(b.w * 0.42, -b.d * 0.32);
-          const chH = b.h + 11;
-          chimneys.push({ x: chPos.wx, y: chH * 0.5, z: chPos.wz, h: chH });
-          detailItems.roofUnits.push({ x: b.x - 1.2, y: b.h, z: b.z, rotY, scale: 1.0 });
+          // 10. 苏式红砖烟囱厂区（Blender 精雕 GLB InstancedMesh 合批，自带高耸红砖烟囱、卸货平台、铁艺消防梯与屋顶管道设备）
+          eastGlbFactories.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         } else {
-          // 11. 集装箱文创错拼 Loft
-          const h1 = b.h * 0.52;
-          const h2 = b.h * 0.48;
-          pushBox(containerItems, b.x, h1 * 0.5, b.z, b.w, h1, b.d * 0.82, rotY, containerColors[idx % containerColors.length]);
-          const topOff = toWorld(b.w * 0.12, b.d * 0.08);
-          pushBox(containerItems, topOff.wx, h1 + h2 * 0.5, topOff.wz, b.w * 0.86, h2, b.d * 0.76, rotY + Math.PI * 0.5, containerColors[(idx + 2) % containerColors.length]);
-          const stair = toWorld(-b.w * 0.42, b.d * 0.36);
-          pushBox(steelItems, stair.wx, h1 * 0.7, stair.wz, 1.4, h1 * 1.4, 2.2, rotY, 0xffffff);
-        }
-        if (idx % 2 === 1) {
-          const aw = toWorld(0, b.d * 0.48);
-          detailItems.awnings.push({ x: aw.wx, y: 3.4, z: aw.wz, rotY, scaleX: 1.8, colorIdx: idx + 1 });
+          // 11. 集装箱文创错拼 Loft（Blender 精雕双层集装箱咖啡馆 GLB InstancedMesh 合批，自带橙蓝绿三色错拼箱体、木露台、双跑钢楼梯、暖光壁灯与室内卡座）
+          eastGlbContainerLofts.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         }
       } else {
         // 北区·熊猫竹海
         if (variant === 0) {
-          // 12. 架空竹木生态驿站
-          const stiltH = 2.0;
-          for (const [px, pz] of [[-b.w * 0.36, -b.d * 0.36], [b.w * 0.36, -b.d * 0.36], [-b.w * 0.36, b.d * 0.36], [b.w * 0.36, b.d * 0.36]]) {
-            const p = toWorld(px, pz);
-            pillars.push({ x: p.wx, y: stiltH * 0.5, z: p.wz, h: stiltH });
-          }
-          pushBox(woodItems, b.x, stiltH + 0.18, b.z, b.w * 1.08, 0.36, b.d * 1.08, rotY, 0xffffff);
-          const bodyH = Math.max(3.6, b.h - stiltH);
-          pushBox(bodyByDist.north, b.x, stiltH + bodyH * 0.5, b.z, b.w * 0.9, bodyH, b.d * 0.9, rotY, tint);
-          pitchedRoofs.push({ x: b.x, y: stiltH + bodyH, z: b.z, w: b.w * 1.08, h: 2.3, d: b.d * 1.08, rotY, distId: 'north' });
+          // 12. 架空竹木生态驿站（Blender 精雕 GLB InstancedMesh 合批，自带石阶庭院、麻绳木柱、竹栏杆、胶囊木窗、微翘木瓦屋顶与暖光纸灯笼）
+          northGlbStations.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         } else if (variant === 1) {
           // 13. 八角攒尖竹木生态亭
           octTowers.push({ x: b.x, y: b.h * 0.45, z: b.z, w: b.w * 0.78, h: b.h * 0.9, d: b.d * 0.78, rotY, colorHex: tint });
           octRoofs.push({ x: b.x, y: b.h * 0.9 + 1.4, z: b.z, w: b.w * 0.95, h: 2.8, d: b.d * 0.95, rotY });
         } else {
-          // 14. 错层林间民宿小院
-          const p1 = toWorld(-b.w * 0.16, 0);
-          pushBox(bodyByDist.north, p1.wx, b.h * 0.5, p1.wz, b.w * 0.62, b.h, b.d * 0.9, rotY, tint);
-          pitchedRoofs.push({ x: p1.wx, y: b.h, z: p1.wz, w: b.w * 0.68, h: 2.0, d: b.d * 0.96, rotY, distId: 'north' });
-          const p2 = toWorld(b.w * 0.22, b.d * 0.12);
-          const h2 = b.h * 0.72;
-          pushBox(bodyByDist.north, p2.wx, h2 * 0.5, p2.wz, b.w * 0.48, h2, b.d * 0.66, rotY, tint);
-          pitchedRoofs.push({ x: p2.wx, y: h2, z: p2.wz, w: b.w * 0.54, h: 1.7, d: b.d * 0.72, rotY, distId: 'north' });
+          // 14. 错层林间民宿小院（Blender 精雕 GLB InstancedMesh 合批，自带熊猫主题二层错层木屋、采光天窗、挑空露台、门廊壁灯、石砌小院、翠竹与竹筒流水）
+          northGlbHomestays.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
         }
       }
 
@@ -930,6 +1772,24 @@ export function createChengduBuildingFactory() {
       }
     }
 
+    // 金融城三阶错落退台总部大厦 GLB 按 Chunk 合批挂载
+    if (southGlbTerracedHqs.length > 0) {
+      if (southTerracedHqParts) {
+        attachSouthTerracedHqGlbToChunk(chunkGroup, southGlbTerracedHqs);
+      } else {
+        pendingSouthTerracedHqGlbChunks.push({ chunkGroup, items: southGlbTerracedHqs });
+      }
+    }
+
+    // 金融城精雕椭圆弧面写字楼 GLB 按 Chunk 合批挂载
+    if (southGlbOvalTowers.length > 0) {
+      if (southOvalTowerParts) {
+        attachSouthOvalGlbToChunk(chunkGroup, southGlbOvalTowers);
+      } else {
+        pendingSouthOvalGlbChunks.push({ chunkGroup, items: southGlbOvalTowers });
+      }
+    }
+
     // 西区宽窄巷子·川西青瓦悬山二层民居 GLB 按 Chunk 合批挂载
     if (westGlbHouses.length > 0) {
       if (westHouseParts) {
@@ -948,12 +1808,84 @@ export function createChengduBuildingFactory() {
       }
     }
 
+    // 西区宽窄巷子·U型围合川西两层四合院 GLB 按 Chunk 合批挂载
+    if (westGlbCourtyards.length > 0) {
+      if (westCourtyardParts) {
+        attachWestCourtyardGlbToChunk(chunkGroup, westGlbCourtyards);
+      } else {
+        pendingWestCourtyardGlbChunks.push({ chunkGroup, items: westGlbCourtyards });
+      }
+    }
+
     // 中区春熙路·四层转角骑楼商住洋楼 GLB 按 Chunk 合批挂载
     if (centerGlbShophouses.length > 0) {
       if (centerShophouseParts) {
         attachCenterShophouseGlbToChunk(chunkGroup, centerGlbShophouses);
       } else {
         pendingCenterShophouseGlbChunks.push({ chunkGroup, items: centerGlbShophouses });
+      }
+    }
+
+    // 中区春熙路·退台商业综合体 GLB 按 Chunk 合批挂载
+    if (centerGlbMalls.length > 0) {
+      if (centerMallParts) {
+        attachCenterMallGlbToChunk(chunkGroup, centerGlbMalls);
+      } else {
+        pendingCenterMallGlbChunks.push({ chunkGroup, items: centerGlbMalls });
+      }
+    }
+
+    // 中区春熙路·L型转角百货楼（曲面大屏）GLB 按 Chunk 合批挂载
+    if (centerGlbCornerMalls.length > 0) {
+      if (centerCornerMallParts) {
+        attachCenterCornerMallGlbToChunk(chunkGroup, centerGlbCornerMalls);
+      } else {
+        pendingCenterCornerMallGlbChunks.push({ chunkGroup, items: centerGlbCornerMalls });
+      }
+    }
+
+    // 东区猛追湾东郊记忆·锯齿天窗红砖大厂房 GLB 按 Chunk 合批挂载
+    if (eastGlbSawtooths.length > 0) {
+      if (eastSawtoothParts) {
+        attachEastSawtoothGlbToChunk(chunkGroup, eastGlbSawtooths);
+      } else {
+        pendingEastSawtoothGlbChunks.push({ chunkGroup, items: eastGlbSawtooths });
+      }
+    }
+
+    // 东区猛追湾东郊记忆·苏式红砖烟囱厂房 GLB 按 Chunk 合批挂载
+    if (eastGlbFactories.length > 0) {
+      if (eastFactoryParts) {
+        attachEastFactoryGlbToChunk(chunkGroup, eastGlbFactories);
+      } else {
+        pendingEastFactoryGlbChunks.push({ chunkGroup, items: eastGlbFactories });
+      }
+    }
+
+    // 东区猛追湾东郊记忆·集装箱文创错拼 Loft GLB 按 Chunk 合批挂载
+    if (eastGlbContainerLofts.length > 0) {
+      if (eastContainerLoftParts) {
+        attachEastContainerLoftGlbToChunk(chunkGroup, eastGlbContainerLofts);
+      } else {
+        pendingEastContainerLoftGlbChunks.push({ chunkGroup, items: eastGlbContainerLofts });
+      }
+    }
+
+    // 北区熊猫竹海·架空竹木生态驿站 GLB 按 Chunk 合批挂载
+    if (northGlbStations.length > 0) {
+      if (northStationParts) {
+        attachNorthStationGlbToChunk(chunkGroup, northGlbStations);
+      } else {
+        pendingNorthStationGlbChunks.push({ chunkGroup, items: northGlbStations });
+      }
+    }
+
+    // 北区熊猫竹海·错层林间熊猫民宿小院 GLB 按 Chunk 合批挂载
+    if (northGlbHomestays.length > 0) {
+      if (northHomestayParts) {
+        attachNorthHomestayGlbToChunk(chunkGroup, northGlbHomestays);
+      } else {
+        pendingNorthHomestayGlbChunks.push({ chunkGroup, items: northGlbHomestays });
       }
     }
 
@@ -972,13 +1904,43 @@ export function createChengduBuildingFactory() {
     for (const item of southSkyscraperGlowMats) {
       item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
     }
+    for (const item of southTerracedHqGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of southOvalTowerGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
     for (const item of westHouseGlowMats) {
       item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
     }
     for (const item of westBalconyHouseGlowMats) {
       item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
     }
+    for (const item of westCourtyardGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
     for (const item of centerShophouseGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of centerMallGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of centerCornerMallGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of eastSawtoothGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of eastFactoryGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of eastContainerLoftGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of northStationGlowMats) {
+      item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
+    }
+    for (const item of northHomestayGlowMats) {
       item.mat.emissiveIntensity = isSunset ? item.sunset : item.day;
     }
     sharedMats.podium.emissiveIntensity = isSunset ? 1.15 : 0.08;

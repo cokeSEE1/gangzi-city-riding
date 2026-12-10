@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Bicycle } from '../entities/Bicycle.js';
 import { TailgScooter } from '../entities/TailgScooter.js';
 import { DeliveryCar } from '../entities/DeliveryCar.js';
 import { VEHICLE_CATALOG } from '../systems/EconomySystem.js';
+import { buildOptimizedLandmarkGroup } from '../world/glbOptimizer.js';
 
 export const VEHICLE_SHOP_CONFIG = {
   x: -49.0,
@@ -353,123 +355,75 @@ export function createVehicleShopAndDock(scene, colliders, addGroundZone = null)
     { mat: goldStripMat, day: 0.75, night: 2.4 }
   );
 
-  // ================= 1. 可走进内部逛的 3D 刚子超级车行 4S 展厅 =================
+  // ================= 1. 可走进内部逛的 3D 刚子超级车行 4S 展厅（Blender 精雕玻璃幕墙 GLB） =================
   const shop = new THREE.Group();
   shop.position.set(cfg.x, 0, cfg.z);
   root.add(shop);
 
-  // 展厅精装水磨石地板（紧贴地面，刚子无台阶障碍直接走入）
-  const floorTex = createFloorTileTexture();
-  if (floorTex) {
-    floorTex.wrapS = THREE.RepeatWrapping;
-    floorTex.wrapT = THREE.RepeatWrapping;
-    floorTex.repeat.set(4, 4);
-  }
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: floorTex,
-    color: floorTex ? 0xffffff : 0x1b2434,
-    roughness: 0.32,
-    metalness: 0.22
-  });
-  const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, d), floorMat);
-  floor.position.y = 0.15;
-  floor.receiveShadow = true;
-  shop.add(floor);
+  // 加载 Blender 生成并减面优化的现代玻璃幕墙 4S 展厅 GLB（18m×16m 室内空间，正门 7m 宽自动移门敞开可自由走入）
+  const gltfLoader = new GLTFLoader();
+  gltfLoader.load(
+    '/models/vehicle-showroom-4s.glb',
+    (gltf) => {
+      const { group: showroomShell } = buildOptimizedLandmarkGroup(gltf.scene, {
+        name: 'VehicleShowroom4S_GLB',
+        centerXZ: false,
+        groundMinY: true,
+        classifyMaterial: (mat) => {
+          const mName = mat.name || '';
+          if (mName.includes('Showroom_Glass')) {
+            return { bucket: 'sr4s_glass', isGlass: true, opacity: 0.22, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('Showroom_Skylight')) {
+            return { bucket: 'sr4s_skylight', isGlass: true, opacity: 0.14, castShadow: false, receiveShadow: false };
+          }
+          if (mName.includes('Interior_LED_Glow')) {
+            return {
+              bucket: 'sr4s_led',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => {
+                emissiveTargets.push({ mat: m, day: 1.1, night: 3.2 });
+                m.emissiveIntensity = isNight ? 3.2 : 1.1;
+              }
+            };
+          }
+          if (mName.includes('Uplight_Glow')) {
+            return {
+              bucket: 'sr4s_uplight',
+              preserveEmissive: true,
+              castShadow: false,
+              onMaterial: (m) => {
+                emissiveTargets.push({ mat: m, day: 0.9, night: 3.0 });
+                m.emissiveIntensity = isNight ? 3.0 : 0.9;
+              }
+            };
+          }
+          return null;
+        }
+      });
+      shop.add(showroomShell);
+    },
+    undefined,
+    (err) => {
+      console.error('[VehicleShopBuilding] 加载 4S 展厅 GLB 失败:', err);
+    }
+  );
 
   // 中央迎宾红毯通道（从门口直通汽车展区）
   const carpetMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.85 });
   const carpet = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.02, 8.8), carpetMat);
-  carpet.position.set(0, 0.185, 3.4);
+  carpet.position.set(0, 0.19, 3.4);
   carpet.receiveShadow = true;
   shop.add(carpet);
 
   for (const sx of [-1.52, 1.52]) {
     const edge = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.025, 8.8), goldStripMat);
-    edge.position.set(sx, 0.188, 3.4);
+    edge.position.set(sx, 0.193, 3.4);
     shop.add(edge);
   }
 
-  // 北侧主背景墙（实墙 + 科技感竖向光带）
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.36), frameMat);
-  backWall.position.set(0, h * 0.5, -hd + 0.18);
-  backWall.castShadow = true;
-  backWall.receiveShadow = true;
-  shop.add(backWall);
-
-  for (const lx of [-6.0, -2.0, 2.0, 6.0]) {
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.14, h - 1.2, 0.08), cyanStripMat);
-    rib.position.set(lx, h * 0.5, -hd + 0.40);
-    shop.add(rib);
-  }
-
-  // 四角与门框立柱
-  const colGeo = new THREE.BoxGeometry(0.42, h, 0.42);
-  for (const [cx, cz] of [[-hw, hd], [hw, hd], [-hw, -hd], [hw, -hd], [-3.6, hd], [3.6, hd]]) {
-    const col = new THREE.Mesh(colGeo, frameMat);
-    col.position.set(cx, h * 0.5, cz);
-    col.castShadow = true;
-    shop.add(col);
-  }
-
-  // 南侧落地玻璃幕墙（左右各一段，中间 7m 完全敞开！）
-  const sideFrontW = (w - cfg.doorWidth) * 0.5; // 5.5m
-  for (const sign of [-1, 1]) {
-    const gx = sign * (cfg.doorWidth * 0.5 + sideFrontW * 0.5);
-    const pane = new THREE.Mesh(new THREE.PlaneGeometry(sideFrontW - 0.3, h - 0.8), glassMat);
-    pane.position.set(gx, h * 0.5, hd);
-    shop.add(pane);
-    const lowRail = new THREE.Mesh(new THREE.BoxGeometry(sideFrontW, 0.35, 0.2), trimMat);
-    lowRail.position.set(gx, 0.32, hd);
-    shop.add(lowRail);
-  }
-
-  // 敞开大门顶部横梁与迎宾雨棚
-  const doorHeader = new THREE.Mesh(new THREE.BoxGeometry(cfg.doorWidth + 0.6, 1.5, 0.32), frameMat);
-  doorHeader.position.set(0, h - 0.75, hd);
-  shop.add(doorHeader);
-
-  const canopy = new THREE.Mesh(new THREE.BoxGeometry(9.0, 0.24, 2.2), frameMat);
-  canopy.position.set(0, 4.8, hd + 1.1);
-  canopy.castShadow = true;
-  shop.add(canopy);
-
-  const canopyStrip = new THREE.Mesh(new THREE.BoxGeometry(9.04, 0.08, 0.08), goldStripMat);
-  canopyStrip.position.set(0, 4.7, hd + 2.2);
-  shop.add(canopyStrip);
-
-  // 东西两侧通透玻璃幕墙
-  const sideGlassGeo = new THREE.PlaneGeometry(d - 0.6, h - 0.8);
-  for (const sign of [-1, 1]) {
-    const sg = new THREE.Mesh(sideGlassGeo, glassMat);
-    sg.position.set(sign * hw, h * 0.5, 0);
-    sg.rotation.y = sign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-    shop.add(sg);
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.35, d), trimMat);
-    curb.position.set(sign * hw, 0.32, 0);
-    shop.add(curb);
-  }
-
-  // 屋顶周边框架 + 半透明采光天窗（防止第三人称镜头在展厅内被不透明天花板遮挡）
-  for (const [bx, bz, bw, bd] of [
-    [0, hd, w + 0.8, 0.9],
-    [0, -hd, w + 0.8, 0.9],
-    [-hw, 0, 0.9, d + 0.8],
-    [hw, 0, 0.9, d + 0.8]
-  ]) {
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.48, bd), frameMat);
-    rim.position.set(bx, h, bz);
-    shop.add(rim);
-  }
-  const skylight = new THREE.Mesh(new THREE.PlaneGeometry(w - 1.0, d - 1.0), skylightMat);
-  skylight.rotation.x = -Math.PI * 0.5;
-  skylight.position.y = h + 0.1;
-  shop.add(skylight);
-
-  const roofGlowFront = new THREE.Mesh(new THREE.BoxGeometry(w + 0.84, 0.12, 0.12), cyanStripMat);
-  roofGlowFront.position.set(0, h - 0.18, hd + 0.45);
-  shop.add(roofGlowFront);
-
-  // 屋顶巨幅发光霓虹招牌
+  // 屋顶巨幅发光霓虹招牌面（精准贴合 GLB 圆角白色招牌正立面 y=8.45, z=9.51）
   const signTex = createShopSignTexture();
   const signFaceMat = new THREE.MeshStandardMaterial({
     map: signTex,
@@ -481,13 +435,8 @@ export function createVehicleShopAndDock(scene, colliders, addGroundZone = null)
   });
   emissiveTargets.push({ mat: signFaceMat, day: 0.65, night: 2.15 });
 
-  const signCabinet = new THREE.Mesh(new THREE.BoxGeometry(13.2, 3.0, 0.44), frameMat);
-  signCabinet.position.set(0, h + 1.85, hd - 0.3);
-  signCabinet.castShadow = true;
-  shop.add(signCabinet);
-
-  const signFront = new THREE.Mesh(new THREE.PlaneGeometry(12.8, 2.8), signFaceMat);
-  signFront.position.set(0, h + 1.85, hd - 0.06);
+  const signFront = new THREE.Mesh(new THREE.PlaneGeometry(12.6, 2.7), signFaceMat);
+  signFront.position.set(0, 8.45, 9.51);
   shop.add(signFront);
 
   // 3 个分区吊挂灯牌（自行车区 / 电瓶车区 / 汽车区）

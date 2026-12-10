@@ -32,7 +32,7 @@ export const WORLD_CONFIG = Object.freeze({
   // 阶段 1 先在现有 200×200 地图上跑通大世界引擎底座，阶段 2 切换至 1000×1000 成都骨架
   targetCitySize: 1000,
   targetBounds: 485,
-  chunkSize: 100,
+  chunkSize: 200,
   backdropRingWidth: 250,
 
   camera: Object.freeze({
@@ -45,7 +45,7 @@ export const WORLD_CONFIG = Object.freeze({
   shadow: Object.freeze({
     mapSize: 2048,
     groundFrustum: 120,
-    aerialFrustum: 340,
+    aerialFrustum: 260,
     sunDistance: 180,
   }),
 

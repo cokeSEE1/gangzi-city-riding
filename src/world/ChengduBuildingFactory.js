@@ -217,6 +217,9 @@ export function createChengduBuildingFactory() {
 
   function attachSouthGlbToChunk(chunkGroup, items) {
     if (!southSkyscraperParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) it.collider.height = 0.12 + Math.max(it.h, 30);
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -312,6 +315,9 @@ export function createChengduBuildingFactory() {
 
   function attachSouthTerracedHqGlbToChunk(chunkGroup, items) {
     if (!southTerracedHqParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) it.collider.height = 0.12 + Math.max(it.h, 28);
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -407,6 +413,9 @@ export function createChengduBuildingFactory() {
 
   function attachSouthOvalGlbToChunk(chunkGroup, items) {
     if (!southOvalTowerParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) it.collider.height = 0.12 + Math.max(it.h, 28);
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -499,6 +508,12 @@ export function createChengduBuildingFactory() {
 
   function attachWestGlbToChunk(chunkGroup, items) {
     if (!westHouseParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 1.0) / westHouseDims.w, (it.d + 1.0) / westHouseDims.d);
+        it.collider.height = 0.12 + s * westHouseDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -584,6 +599,12 @@ export function createChengduBuildingFactory() {
 
   function attachWestBalconyGlbToChunk(chunkGroup, items) {
     if (!westBalconyHouseParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 0.8) / westBalconyHouseDims.w, (it.d + 0.8) / westBalconyHouseDims.d);
+        it.collider.height = 0.12 + s * westBalconyHouseDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -669,6 +690,12 @@ export function createChengduBuildingFactory() {
 
   function attachWestCourtyardGlbToChunk(chunkGroup, items) {
     if (!westCourtyardParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 0.8) / westCourtyardDims.w, (it.d + 0.8) / westCourtyardDims.d);
+        it.collider.height = 0.12 + s * westCourtyardDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -746,6 +773,12 @@ export function createChengduBuildingFactory() {
 
   function attachCenterShophouseGlbToChunk(chunkGroup, items) {
     if (!centerShophouseParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 0.8) / centerShophouseDims.w, (it.d + 0.8) / centerShophouseDims.d);
+        it.collider.height = 0.12 + s * centerShophouseDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -842,6 +875,12 @@ export function createChengduBuildingFactory() {
 
   function attachCenterMallGlbToChunk(chunkGroup, items) {
     if (!centerMallParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 1.4) / centerMallDims.w, (it.d + 1.4) / centerMallDims.d);
+        it.collider.height = 0.12 + s * centerMallDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -942,6 +981,12 @@ export function createChengduBuildingFactory() {
 
   function attachCenterCornerMallGlbToChunk(chunkGroup, items) {
     if (!centerCornerMallParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 1.2) / centerCornerMallDims.w, (it.d + 1.2) / centerCornerMallDims.d);
+        it.collider.height = 0.12 + s * centerCornerMallDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -1050,6 +1095,12 @@ export function createChengduBuildingFactory() {
 
   function attachEastFactoryGlbToChunk(chunkGroup, items) {
     if (!eastFactoryParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 1.2) / eastFactoryDims.w, (it.d + 1.2) / eastFactoryDims.d);
+        it.collider.height = 0.12 + s * eastFactoryDims.h * 0.80;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -1139,6 +1190,12 @@ export function createChengduBuildingFactory() {
 
   function attachEastSawtoothGlbToChunk(chunkGroup, items) {
     if (!eastSawtoothParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 1.2) / eastSawtoothDims.w, (it.d + 1.2) / eastSawtoothDims.d);
+        it.collider.height = 0.12 + s * eastSawtoothDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -1227,6 +1284,12 @@ export function createChengduBuildingFactory() {
 
   function attachEastContainerLoftGlbToChunk(chunkGroup, items) {
     if (!eastContainerLoftParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 1.2) / eastContainerLoftDims.w, (it.d + 1.2) / eastContainerLoftDims.d);
+        it.collider.height = 0.12 + s * eastContainerLoftDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -1319,6 +1382,12 @@ export function createChengduBuildingFactory() {
 
   function attachNorthStationGlbToChunk(chunkGroup, items) {
     if (!northStationParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 0.8) / northStationDims.w, (it.d + 0.8) / northStationDims.d);
+        it.collider.height = 0.12 + s * northStationDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -1400,6 +1469,12 @@ export function createChengduBuildingFactory() {
 
   function attachNorthHomestayGlbToChunk(chunkGroup, items) {
     if (!northHomestayParts || !items.length) return;
+    for (const it of items) {
+      if (it.collider) {
+        const s = Math.min((it.w + 0.8) / northHomestayDims.w, (it.d + 0.8) / northHomestayDims.d);
+        it.collider.height = 0.12 + s * northHomestayDims.h * 0.95;
+      }
+    }
     const worldMat = new THREE.Matrix4();
     const finalMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
@@ -1645,72 +1720,74 @@ export function createChengduBuildingFactory() {
         wz: b.z - lx * sin + lz * cos,
       });
 
+      const collider = {
+        x: b.x,
+        z: b.z,
+        radius: Math.max(b.w, b.d) * 0.48,
+        height: b.h,
+        standable: false,
+      };
+      colliders.push(collider);
+
       if (b.distId === 'center') {
         if (variant === 0) {
           // 0. 春熙路退台商业综合体（Blender 精雕 GLB InstancedMesh 合批，自带两层石材裙楼、条纹雨棚、双跑室外楼梯与屋顶玻璃中庭）
-          centerGlbMalls.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          centerGlbMalls.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else if (variant === 1) {
           // 1. 春熙路转角骑楼商住洋楼（Blender 精雕 GLB InstancedMesh 合批，自带骑楼柱廊、条纹雨棚、竖向灯箱与屋顶露台）
-          centerGlbShophouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          centerGlbShophouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else {
           // 2. 春熙路 L 型转角百货楼（Blender 精雕 GLB InstancedMesh 合批，自带曲面发光大屏、条纹遮阳篷、退台露台与屋顶设备）
-          centerGlbCornerMalls.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          centerGlbCornerMalls.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         }
       } else if (b.distId === 'south') {
         if (variant === 0) {
           // 3. 金融城精雕八角切面摩天楼（Blender GLB InstancedMesh 合批）
-          southGlbTowers.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          southGlbTowers.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else if (variant === 2) {
           // 5. 金融城精雕椭圆弧面写字楼（Blender GLB InstancedMesh 合批，自带石材裙楼、玻璃雨棚、14层银边椭圆塔楼、暖光顶层阁楼与绿化花坛）
-          southGlbOvalTowers.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          southGlbOvalTowers.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else {
           // 4. 金融城三阶错落退台总部大厦（Blender 精雕 GLB InstancedMesh 合批，自带深色石材裙楼、空中露台绿植与屋顶玻璃阳光房）
-          southGlbTerracedHqs.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          southGlbTerracedHqs.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         }
       } else if (b.distId === 'west') {
         if (variant === 0) {
           // 6. 川西青瓦悬山二层民居（Blender GLB InstancedMesh 合批，门前已自带双红灯笼与竹盆）
-          westGlbHouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          westGlbHouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else if (variant === 2) {
           // 8. 川西挑廊二层木构民居/茶楼（Blender 精雕 GLB InstancedMesh 合批，自带二层挑廊、红灯笼与竹盆）
-          westGlbBalconyHouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          westGlbBalconyHouses.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else {
           // 7. U 型围合川西两层四合院（Blender 精雕 GLB InstancedMesh 合批，自带正房、东西厢房、木栅院门、石水井、翠竹与红灯笼）
-          westGlbCourtyards.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          westGlbCourtyards.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         }
       } else if (b.distId === 'east') {
         if (variant === 0) {
           // 9. 锯齿天窗红砖大厂房（Blender 精雕 GLB InstancedMesh 合批，自带四跨锯齿天窗、红砖拱窗、玻璃雨棚串灯与屋顶烟囱管道）
-          eastGlbSawtooths.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          eastGlbSawtooths.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else if (variant === 1) {
           // 10. 苏式红砖烟囱厂区（Blender 精雕 GLB InstancedMesh 合批，自带高耸红砖烟囱、卸货平台、铁艺消防梯与屋顶管道设备）
-          eastGlbFactories.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          eastGlbFactories.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else {
           // 11. 集装箱文创错拼 Loft（Blender 精雕双层集装箱咖啡馆 GLB InstancedMesh 合批，自带橙蓝绿三色错拼箱体、木露台、双跑钢楼梯、暖光壁灯与室内卡座）
-          eastGlbContainerLofts.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          eastGlbContainerLofts.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         }
       } else {
         // 北区·熊猫竹海
         if (variant === 0) {
           // 12. 架空竹木生态驿站（Blender 精雕 GLB InstancedMesh 合批，自带石阶庭院、麻绳木柱、竹栏杆、胶囊木窗、微翘木瓦屋顶与暖光纸灯笼）
-          northGlbStations.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          northGlbStations.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         } else if (variant === 1) {
           // 13. 八角攒尖竹木生态亭
           octTowers.push({ x: b.x, y: b.h * 0.45, z: b.z, w: b.w * 0.78, h: b.h * 0.9, d: b.d * 0.78, rotY, colorHex: tint });
           octRoofs.push({ x: b.x, y: b.h * 0.9 + 1.4, z: b.z, w: b.w * 0.95, h: 2.8, d: b.d * 0.95, rotY });
+          collider.height = b.h * 0.9 + 2.6;
         } else {
           // 14. 错层林间民宿小院（Blender 精雕 GLB InstancedMesh 合批，自带熊猫主题二层错层木屋、采光天窗、挑空露台、门廊壁灯、石砌小院、翠竹与竹筒流水）
-          northGlbHomestays.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY });
+          northGlbHomestays.push({ x: b.x, z: b.z, w: b.w, h: b.h, d: b.d, rotY, collider });
         }
       }
-
-      colliders.push({
-        x: b.x,
-        z: b.z,
-        radius: Math.max(b.w, b.d) * 0.52,
-        height: b.h + 2.5,
-        standable: false,
-      });
     }
 
     function buildInst(geo, mat, items, { castShadow = true, useColor = false, parent = chunkGroup } = {}) {

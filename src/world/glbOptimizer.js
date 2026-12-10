@@ -5,10 +5,25 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
  * 分帧调度队列：避免首屏 20+ 个 GLB 下载完成瞬间在同一帧内同步执行几何体合并导致主线程卡顿
  */
 const _glbTaskQueue = [];
+const _glbIdleCallbacks = [];
 let _glbQueueScheduled = false;
+let _glbTaskRunning = false;
+
+function _notifyGlbIdleIfEmpty() {
+  if (_glbTaskQueue.length > 0 || _glbTaskRunning) return;
+  while (_glbIdleCallbacks.length > 0) {
+    const cb = _glbIdleCallbacks.shift();
+    try {
+      cb();
+    } catch (err) {
+      console.error('[glbOptimizer] 空闲回调执行失败:', err);
+    }
+  }
+}
 
 function _flushGlbTaskQueue() {
   _glbQueueScheduled = false;
+  _glbTaskRunning = true;
   const start = typeof performance !== 'undefined' ? performance.now() : 0;
   // 每帧最多执行 1~2 个任务（预算 ≤ 8ms），保证主线程流畅响应
   while (_glbTaskQueue.length > 0) {
@@ -22,8 +37,11 @@ function _flushGlbTaskQueue() {
       break;
     }
   }
+  _glbTaskRunning = false;
   if (_glbTaskQueue.length > 0) {
     _scheduleFlush();
+  } else {
+    _notifyGlbIdleIfEmpty();
   }
 }
 
@@ -41,6 +59,19 @@ export function scheduleGlbTask(fn) {
   if (typeof fn !== 'function') return;
   _glbTaskQueue.push(fn);
   _scheduleFlush();
+}
+
+export function getPendingGlbTaskCount() {
+  return _glbTaskQueue.length + (_glbTaskRunning ? 1 : 0);
+}
+
+export function onGlbQueueIdle(cb) {
+  if (typeof cb !== 'function') return;
+  if (_glbTaskQueue.length === 0 && !_glbTaskRunning) {
+    setTimeout(cb, 0);
+    return;
+  }
+  _glbIdleCallbacks.push(cb);
 }
 
 /**

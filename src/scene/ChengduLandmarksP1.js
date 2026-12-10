@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { getRiverCenterX } from '../world/ChengduLayout.js';
-import { buildOptimizedLandmarkGroup } from '../world/glbOptimizer.js';
+import { CHENGDU_METRICS, RIVER_BRIDGES, getRiverCenterX, isOnMainRoad } from '../world/ChengduLayout.js';
+import { buildOptimizedLandmarkGroup, optimizeGlbParts, scheduleGlbTask } from '../world/glbOptimizer.js';
 
 /**
  * 成都 10 大精雕地标 + 银杏飘叶与竹林氛围
@@ -541,7 +541,8 @@ export function createChengduLandmarksP1(worldRoot, landmarks, colliders) {
     towerBeaconMesh.position.y = 100.1;
     t339.add(towerBeaconMesh);
 
-    colliders.push({ x: t339Lm.x, z: t339Lm.z, radius: 17.5, height: 100.1, standable: false });
+    colliders.push({ x: t339Lm.x, z: t339Lm.z, radius: 16.5, height: 18.0, standable: false });
+    colliders.push({ x: t339Lm.x, z: t339Lm.z, radius: 5.5, height: 100.1, standable: false });
   }
 
   // =========================================================================
@@ -709,7 +710,8 @@ export function createChengduLandmarksP1(worldRoot, landmarks, colliders) {
       }
     );
 
-    colliders.push({ x: pandaBaseLm.x, z: pandaBaseLm.z, radius: 20.5, height: 42.0, standable: false });
+    colliders.push({ x: pandaBaseLm.x, z: pandaBaseLm.z, radius: 19.5, height: 14.0, standable: false });
+    colliders.push({ x: pandaBaseLm.x, z: pandaBaseLm.z, radius: 8.5, height: 42.0, standable: false });
   }
 
   // =========================================================================
@@ -760,7 +762,8 @@ export function createChengduLandmarksP1(worldRoot, landmarks, colliders) {
       }
     );
 
-    colliders.push({ x: djLm.x, z: djLm.z, radius: 19.5, height: 30.5, standable: false });
+    colliders.push({ x: djLm.x, z: djLm.z, radius: 18.5, height: 14.0, standable: false });
+    colliders.push({ x: djLm.x, z: djLm.z, radius: 6.5, height: 30.5, standable: false });
   }
 
   // =========================================================================
@@ -790,44 +793,153 @@ export function createChengduLandmarksP1(worldRoot, landmarks, colliders) {
     });
   }
 
+  // 风格化竹丛 GLB（减面优化版 346KB / 9.6k tris，InstancedMesh 仅 3 Draw Calls）
   const bambooClusters = [
-    [getRiverCenterX(95) - 24, 0, 86], [getRiverCenterX(95) + 24, 0, 104],
-    [-18, 0, -320], [18, 0, -320],
+    { x: getRiverCenterX(95) - 24, y: 0, z: 86, scale: 1.55, rotY: 0.4 },
+    { x: getRiverCenterX(95) + 24, y: 0, z: 104, scale: 1.62, rotY: 2.1 },
+    { x: -18, y: 0, z: -320, scale: 1.58, rotY: 1.1 },
+    { x: 18, y: 0, z: -320, scale: 1.52, rotY: 3.7 },
+    { x: -28, y: 0, z: -345, scale: 1.65, rotY: 0.8 },
+    { x: 28, y: 0, z: -345, scale: 1.60, rotY: 4.5 },
+    { x: -26, y: 0, z: -378, scale: 1.50, rotY: 2.8 },
+    { x: 26, y: 0, z: -378, scale: 1.56, rotY: 5.2 },
   ];
-  const stalks = [];
-  for (const [bx, by, bz] of bambooClusters) {
-    for (let k = 0; k < 6; k++) {
-      const ang = (k / 6) * Math.PI * 2;
-      const r = 1.0 + (k % 3) * 0.7;
-      stalks.push({
-        x: bx + Math.cos(ang) * r,
-        y: by,
-        z: bz + Math.sin(ang) * r,
-        h: 5.2 + (k % 4) * 1.1,
+  for (const bc of bambooClusters) {
+    colliders.push({ x: bc.x, z: bc.z, radius: 0.95 * bc.scale, height: 3.6 * bc.scale, standable: false });
+  }
+  const bambooGroup = new THREE.Group();
+  bambooGroup.name = 'Bamboo_Clumps_GLB';
+  group.add(bambooGroup);
+
+  gltfLoader.load(
+    '/models/bamboo-clump.glb',
+    (gltf) => {
+      scheduleGlbTask(() => {
+        const { parts } = optimizeGlbParts(gltf.scene, {
+          centerXZ: true,
+          groundMinY: true,
+          classifyMaterial: (m) => {
+            const mName = m.name || '';
+            if (mName.includes('Foliage')) {
+              return {
+                bucket: 'bamboo_foliage',
+                side: THREE.DoubleSide,
+                castShadow: true,
+                receiveShadow: true,
+              };
+            }
+            return null;
+          },
+        });
+
+        const dummy = new THREE.Object3D();
+        const instMat = new THREE.Matrix4();
+        const identityMat = new THREE.Matrix4();
+        for (const part of parts) {
+          const useLocalMat = Boolean(part.localMatrix && !part.localMatrix.equals(identityMat));
+          const inst = new THREE.InstancedMesh(part.geometry, part.material, bambooClusters.length);
+          inst.castShadow = part.castShadow;
+          inst.receiveShadow = part.receiveShadow;
+          for (let i = 0; i < bambooClusters.length; i++) {
+            const bc = bambooClusters[i];
+            dummy.position.set(bc.x, bc.y, bc.z);
+            dummy.rotation.set(0, bc.rotY, 0);
+            dummy.scale.setScalar(bc.scale);
+            dummy.updateMatrix();
+            if (useLocalMat) {
+              instMat.multiplyMatrices(dummy.matrix, part.localMatrix);
+              inst.setMatrixAt(i, instMat);
+            } else {
+              inst.setMatrixAt(i, dummy.matrix);
+            }
+          }
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          bambooGroup.add(inst);
+        }
       });
+    },
+    undefined,
+    (err) => {
+      console.error('[ChengduLandmarksP1] 加载风格化竹丛 GLB 模型失败:', err);
+    }
+  );
+
+  // 风格化垂柳 GLB（减面优化版 306KB / 7.9k tris，锦江两岸 InstancedMesh 仅 2 Draw Calls）
+  const willowSpots = [];
+  const willowZList = [-215, -180, -105, -68, -34, 34, 62, 118, 172, 212, 298, 340];
+  for (let i = 0; i < willowZList.length; i++) {
+    const wz = willowZList[i];
+    const rx = getRiverCenterX(wz);
+    for (const side of [-1, 1]) {
+      const bankOffset = CHENGDU_METRICS.riverHalfW + 4.4 + ((i + (side > 0 ? 1 : 0)) % 3) * 1.15;
+      const wx = rx + side * bankOffset;
+      const nearBridge = RIVER_BRIDGES.some((b) => Math.abs(wz - b.z) <= b.halfLenZ + 8);
+      if (nearBridge || isOnMainRoad(wx, wz, 3.8)) continue;
+      if (Math.hypot(wx - (getRiverCenterX(95) - 24), wz - 86) < 6.5) continue;
+      if (Math.hypot(wx - (getRiverCenterX(95) + 24), wz - 104) < 6.5) continue;
+
+      const scale = 1.48 + ((i * 7 + (side > 0 ? 3 : 0)) % 5) * 0.11;
+      const rotY = ((i * 1.37 + (side > 0 ? 0.9 : 2.6)) % (Math.PI * 2));
+      willowSpots.push({ x: wx, z: wz, scale, rotY });
+      colliders.push({ x: wx, z: wz, radius: 0.72 * scale, height: 4.0 * scale, standable: false });
     }
   }
-  const stalkGeo = new THREE.CylinderGeometry(0.11, 0.14, 1, 6);
-  const bambooCrownGeo = new THREE.DodecahedronGeometry(0.95, 0);
-  const stalkInst = new THREE.InstancedMesh(stalkGeo, mats.bambooStalk, stalks.length);
-  const bCrownInst = new THREE.InstancedMesh(bambooCrownGeo, mats.bambooLeaf, stalks.length);
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < stalks.length; i++) {
-    const st = stalks[i];
-    dummy.position.set(st.x, st.y + st.h * 0.5, st.z);
-    dummy.rotation.set(0, 0, (i % 2 === 0 ? 1 : -1) * 0.04);
-    dummy.scale.set(1, st.h, 1);
-    dummy.updateMatrix();
-    stalkInst.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(st.x, st.y + st.h + 0.3, st.z);
-    dummy.scale.set(1.1, 0.85, 1.1);
-    dummy.updateMatrix();
-    bCrownInst.setMatrixAt(i, dummy.matrix);
+  if (willowSpots.length > 0) {
+    const willowGroup = new THREE.Group();
+    willowGroup.name = 'Jinjiang_Weeping_Willows_GLB';
+    group.add(willowGroup);
+
+    gltfLoader.load(
+      '/models/weeping-willow.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            centerXZ: true,
+            groundMinY: true,
+            classifyMaterial: (m) => {
+              const mName = m.name || '';
+              if (mName.includes('Leaves') || mName.includes('Grass')) {
+                return { bucket: 'willow_foliage_ds', side: THREE.DoubleSide };
+              }
+              return null;
+            },
+          });
+
+          const wDummy = new THREE.Object3D();
+          const wInstMat = new THREE.Matrix4();
+          const wIdentityMat = new THREE.Matrix4();
+          for (const part of parts) {
+            const useLocalMat = Boolean(part.localMatrix && !part.localMatrix.equals(wIdentityMat));
+            const inst = new THREE.InstancedMesh(part.geometry, part.material, willowSpots.length);
+            inst.castShadow = part.castShadow;
+            inst.receiveShadow = part.receiveShadow;
+            for (let i = 0; i < willowSpots.length; i++) {
+              const sp = willowSpots[i];
+              wDummy.position.set(sp.x, -0.04, sp.z);
+              wDummy.rotation.set(0, sp.rotY, 0);
+              wDummy.scale.setScalar(sp.scale);
+              wDummy.updateMatrix();
+              if (useLocalMat) {
+                wInstMat.multiplyMatrices(wDummy.matrix, part.localMatrix);
+                inst.setMatrixAt(i, wInstMat);
+              } else {
+                inst.setMatrixAt(i, wDummy.matrix);
+              }
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            willowGroup.add(inst);
+          }
+        });
+      },
+      undefined,
+      (err) => {
+        console.error('[ChengduLandmarksP1] 加载锦江垂柳 GLB 模型失败:', err);
+      }
+    );
   }
-  stalkInst.instanceMatrix.needsUpdate = true;
-  bCrownInst.instanceMatrix.needsUpdate = true;
-  group.add(stalkInst, bCrownInst);
 
   // =========================================================================
   // 7. 动画更新与昼夜灯光联动

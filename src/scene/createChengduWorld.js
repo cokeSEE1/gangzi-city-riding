@@ -1,10 +1,14 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CHENGDU_LANDMARKS, WORLD_CONFIG } from '../config/world.config.js';
 import { ShadowController } from '../world/ShadowController.js';
 import { HeightSystem } from '../world/HeightSystem.js';
 import { ChunkManager } from '../world/ChunkManager.js';
 import { createChengduLandmarksP1 } from './ChengduLandmarksP1.js';
 import { createChengduBuildingFactory } from '../world/ChengduBuildingFactory.js';
+import { createChengduBollardProps } from '../world/ChengduBollardProps.js';
+import { TrafficCarManager } from '../world/TrafficCarManager.js';
+import { optimizeGlbParts, scheduleGlbTask } from '../world/glbOptimizer.js';
 import {
   CHENGDU_METRICS,
   RIVER_BRIDGES,
@@ -770,8 +774,9 @@ export function createChengduWorld(scene) {
     return seed / 4294967296;
   }
 
-  // 方案 A：五大片区精细建筑原型与高清昼夜立面工厂 + 街区石材人行道底板
+  // 方案 A：五大片区精细建筑原型与高清昼夜立面工厂 + 街区石材人行道底板 + 街道阻车石球/金属防撞柱
   const buildingFactory = createChengduBuildingFactory();
+  const bollardProps = createChengduBollardProps();
   const sidewalkPadMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc9, roughness: 0.86, metalness: 0.02 });
 
   const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -781,12 +786,15 @@ export function createChengduWorld(scene) {
   const lampBulbGeo = new THREE.SphereGeometry(0.24, 8, 6);
   const tmpColor = new THREE.Color();
 
-  // 按 5×5 渲染大区块归集 10×10 确定性生成的数据，确保每栋建筑/树木/路灯坐标 100% 不变
+  // 按 5×5 渲染大区块归集 10×10 确定性生成的数据，确保每栋建筑/树木/路灯/阻车柱坐标 100% 不变
   const renderBuckets = chunkManager.chunks.map((chunk) => ({
     chunk,
     buildings: [],
     trees: [],
     lamps: [],
+    stoneBollards: [],
+    metalBollards: [],
+    guardrails: [],
   }));
 
   for (let cx = 0; cx < 10; cx++) {
@@ -796,7 +804,7 @@ export function createChengduWorld(scene) {
       const rx = Math.min(chunkManager.gridCount - 1, Math.floor((cx * 100) / chunkManager.chunkSize));
       const rz = Math.min(chunkManager.gridCount - 1, Math.floor((cz * 100) / chunkManager.chunkSize));
       const bucket = renderBuckets[rx * chunkManager.gridCount + rz];
-      const { buildings, trees, lamps } = bucket;
+      const { buildings, trees, lamps, stoneBollards, metalBollards, guardrails } = bucket;
 
       // 打破呆板 22m 均匀棋盘格：按片区密度、天际线高度场与留白口袋广场生成错落街区
       const centerDist = getChengduDistrict(minX + 50, minZ + 50);
@@ -898,7 +906,7 @@ export function createChengduWorld(scene) {
         }
       }
 
-      // 沿天府大道、蜀都大道、一环路补充银杏行道树与路灯
+      // 沿天府大道、蜀都大道、一环路补充银杏行道树、路灯与路缘阻车石球/金属防撞柱
       for (let t = minX + 16; t < minX + 98; t += 28) {
         const candidates = [
           [t, 11.5],
@@ -906,8 +914,31 @@ export function createChengduWorld(scene) {
         ];
         for (const [lx, lz] of candidates) {
           if (lz >= minZ && lz < minZ + 100 && Math.abs(lx) > 22 && !isInRiver(lx, lz, 4) && !isInReservedZone(lx, lz, 2)) {
-            lamps.push([lx, lz]);
+            lamps.push([lx, lz, lz > 0 ? -Math.PI * 0.5 : Math.PI * 0.5]);
             if (Math.abs(lx) > 30) trees.push({ x: lx + 6, z: lz + (lz > 0 ? 3 : -3), scale: 0.95, tint: 0xf4c542 });
+            const bz = lz > 0 ? 9.6 : -9.6;
+            const dist = getChengduDistrict(lx, bz);
+            const targetArr = (dist.id === 'center' || dist.id === 'west') ? stoneBollards : metalBollards;
+            for (const off of [-2.2, 2.2]) {
+              const bx = lx + off;
+              if (!isInRiver(bx, bz, 4) && !isInReservedZone(bx, bz, 2)) {
+                targetArr.push({ x: bx, y: 0.02, z: bz, rotY: 0 });
+              }
+            }
+            for (const goff of [12.7, 15.3]) {
+              const gx = lx + goff;
+              if (
+                Math.abs(gx) > 24 &&
+                Math.abs(gx) < 470 &&
+                Math.abs(Math.abs(gx) - r1) > 16 &&
+                Math.abs(Math.abs(gx) - r2) > 16 &&
+                Math.abs(Math.abs(gx) - 380) > 12 &&
+                !isInRiver(gx, bz, 5) &&
+                !isInReservedZone(gx, bz, 3)
+              ) {
+                guardrails.push({ x: gx, y: 0.02, z: bz, rotY: 0 });
+              }
+            }
           }
         }
       }
@@ -918,15 +949,75 @@ export function createChengduWorld(scene) {
         ];
         for (const [lx, lz] of candidates) {
           if (lx >= minX && lx < minX + 100 && Math.abs(lz) > 22 && !isInRiver(lx, lz, 4) && !isInReservedZone(lx, lz, 2)) {
-            lamps.push([lx, lz]);
+            lamps.push([lx, lz, lx > 0 ? 0 : Math.PI]);
             if (Math.abs(lz) > 30) trees.push({ x: lx + (lx > 0 ? 3.2 : -3.2), z: lz + 6, scale: 0.95, tint: 0xf4c542 });
+            const bx = lx > 0 ? 10.5 : -10.5;
+            const dist = getChengduDistrict(bx, lz);
+            const targetArr = (dist.id === 'center' || dist.id === 'west') ? stoneBollards : metalBollards;
+            for (const off of [-2.2, 2.2]) {
+              const bz = lz + off;
+              if (!isInRiver(bx, bz, 4) && !isInReservedZone(bx, bz, 2)) {
+                targetArr.push({ x: bx, y: 0.02, z: bz, rotY: Math.PI * 0.5 });
+              }
+            }
+            for (const goff of [12.7, 15.3]) {
+              const gz = lz + goff;
+              if (
+                Math.abs(gz) > 24 &&
+                Math.abs(gz) < 470 &&
+                Math.abs(Math.abs(gz) - r1) > 16 &&
+                Math.abs(Math.abs(gz) - r2) > 16 &&
+                Math.abs(Math.abs(gz) - 380) > 12 &&
+                !isInRiver(bx, gz, 5) &&
+                !isInReservedZone(bx, gz, 3)
+              ) {
+                guardrails.push({ x: bx, y: 0.02, z: gz, rotY: Math.PI * 0.5 });
+              }
+            }
           }
         }
       }
     }
   }
 
-  for (const { chunk, buildings, trees, lamps } of renderBuckets) {
+  const ginkgoTints = new Set([0xf0bc42, 0xf4c44e, 0xf5c84c, 0xf4c542]);
+  const ginkgoChunkBindings = [];
+  const planeTreeTint = 0x6ec06b;
+  const planeTreeChunkBindings = [];
+  const lampChunkBindings = [];
+  const lotusLampGlassMats = [];
+  const chineseLampGlowMats = [];
+  let currentTimeOfDay = 'day';
+
+  function populatePlaceholderTrees(targetGroup, list) {
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, sharedMats.trunk, list.length);
+    const crownInst = new THREE.InstancedMesh(crownGeo, sharedMats.foliage, list.length);
+    crownInst.castShadow = true;
+    for (let i = 0; i < list.length; i++) {
+      const tr = list[i];
+      dummy.position.set(tr.x, 1.2 * tr.scale, tr.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(tr.scale, tr.scale, tr.scale);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(tr.x, 3.2 * tr.scale, tr.z);
+      dummy.scale.set(tr.scale, tr.scale * 1.05, tr.scale);
+      dummy.updateMatrix();
+      crownInst.setMatrixAt(i, dummy.matrix);
+      tmpColor.setHex(tr.tint);
+      crownInst.setColorAt(i, tmpColor);
+    }
+    trunkInst.instanceMatrix.needsUpdate = true;
+    crownInst.instanceMatrix.needsUpdate = true;
+    if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+    trunkInst.computeBoundingSphere();
+    crownInst.computeBoundingSphere();
+    targetGroup.add(trunkInst, crownInst);
+    return [trunkInst, crownInst];
+  }
+
+  for (const { chunk, buildings, trees, lamps, stoneBollards, metalBollards, guardrails } of renderBuckets) {
     // 1) 本 Chunk 15种精细建筑原型 + 近景细节套件（雨棚/店招/灯笼/屋顶设备）+ 街区石材人行道底板
     if (buildings.length > 0) {
       buildingFactory.populateChunkBuildings(chunk.group, chunk.detailGroup, buildings, colliders);
@@ -950,34 +1041,29 @@ export function createChengduWorld(scene) {
       chunk.hasContent = true;
     }
 
-    // 2) 本 Chunk 树木合批（2 Draw Calls: 树干 + 树冠）
+    // 2) 本 Chunk 树木合批（银杏升级为 ginkgo-tree.glb，东区法国梧桐升级为 plane-tree.glb，北区竹林保持低模合批）
     if (trees.length > 0) {
-      const trunkInst = new THREE.InstancedMesh(trunkGeo, sharedMats.trunk, trees.length);
-      const crownInst = new THREE.InstancedMesh(crownGeo, sharedMats.foliage, trees.length);
-      crownInst.castShadow = true;
+      const ginkgoTrees = [];
+      const planeTrees = [];
+      const otherTrees = [];
       for (let i = 0; i < trees.length; i++) {
         const tr = trees[i];
-        dummy.position.set(tr.x, 1.2 * tr.scale, tr.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(tr.scale, tr.scale, tr.scale);
-        dummy.updateMatrix();
-        trunkInst.setMatrixAt(i, dummy.matrix);
-
-        dummy.position.set(tr.x, 3.2 * tr.scale, tr.z);
-        dummy.scale.set(tr.scale, tr.scale * 1.05, tr.scale);
-        dummy.updateMatrix();
-        crownInst.setMatrixAt(i, dummy.matrix);
-        tmpColor.setHex(tr.tint);
-        crownInst.setColorAt(i, tmpColor);
-
-        colliders.push({ x: tr.x, z: tr.z, radius: 0.65 * tr.scale, height: 4.0 * tr.scale, standable: false });
+        colliders.push({ x: tr.x, z: tr.z, radius: 0.72 * tr.scale, height: 4.2 * tr.scale, standable: false });
+        if (ginkgoTints.has(tr.tint)) ginkgoTrees.push(tr);
+        else if (tr.tint === planeTreeTint) planeTrees.push(tr);
+        else otherTrees.push(tr);
       }
-      trunkInst.instanceMatrix.needsUpdate = true;
-      crownInst.instanceMatrix.needsUpdate = true;
-      if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
-      trunkInst.computeBoundingSphere();
-      crownInst.computeBoundingSphere();
-      chunk.group.add(trunkInst, crownInst);
+      if (otherTrees.length > 0) {
+        populatePlaceholderTrees(chunk.group, otherTrees);
+      }
+      if (ginkgoTrees.length > 0) {
+        const fallbackMeshes = populatePlaceholderTrees(chunk.group, ginkgoTrees);
+        ginkgoChunkBindings.push({ chunk, ginkgoTrees, fallbackMeshes });
+      }
+      if (planeTrees.length > 0) {
+        const fallbackMeshes = populatePlaceholderTrees(chunk.group, planeTrees);
+        planeTreeChunkBindings.push({ chunk, planeTrees, fallbackMeshes });
+      }
       chunk.hasContent = true;
     }
 
@@ -1004,8 +1090,1028 @@ export function createChengduWorld(scene) {
       poleInst.computeBoundingSphere();
       bulbInst.computeBoundingSphere();
       chunk.group.add(poleInst, bulbInst);
+      lampChunkBindings.push({ chunk, lamps, fallbackMeshes: [poleInst, bulbInst] });
       chunk.hasContent = true;
     }
+
+    // 4) 本 Chunk 街道阻车石球 & 金属防撞柱（挂入 detailGroup，远景自动剔除）
+    if (stoneBollards.length > 0) {
+      bollardProps.addStoneBollards(chunk.detailGroup, stoneBollards, colliders);
+      chunk.hasContent = true;
+    }
+    if (metalBollards.length > 0) {
+      bollardProps.addMetalBollards(chunk.detailGroup, metalBollards, colliders);
+      chunk.hasContent = true;
+    }
+    if (guardrails.length > 0) {
+      bollardProps.addRoadGuardrails(chunk.detailGroup, guardrails, colliders);
+      chunk.hasContent = true;
+    }
+  }
+
+  // 天府广场四象限斜角 & 中心喷泉小广场阻车石球护栏（避开四向主干道入口）
+  const plazaStoneItems = [];
+  const plazaBollardR = M.plazaRadius - 0.55;
+  for (const baseDeg of [35, 125, 215, 305]) {
+    for (let k = 0; k < 4; k++) {
+      const ang = ((baseDeg + k * 6.5) * Math.PI) / 180;
+      plazaStoneItems.push({
+        x: Math.cos(ang) * plazaBollardR,
+        y: 0.06,
+        z: Math.sin(ang) * plazaBollardR,
+        rotY: -ang,
+      });
+    }
+  }
+  for (const baseDeg of [40, 50, 130, 140, 220, 230, 310, 320]) {
+    const ang = (baseDeg * Math.PI) / 180;
+    plazaStoneItems.push({
+      x: FOUNTAIN_POS.x + Math.cos(ang) * 4.95,
+      y: 0.08,
+      z: FOUNTAIN_POS.z + Math.sin(ang) * 4.95,
+      rotY: -ang,
+    });
+  }
+  bollardProps.addStoneBollards(worldRoot, plazaStoneItems, colliders);
+
+  // 天府广场内环景观节点、中心喷泉小广场四角与锦江/主干道人行道景观暖光地灯柱（bollard-light.glb）
+  const lightBollardItems = [];
+  const plazaLightR = M.plazaRadius - 2.3;
+  for (const deg of [26, 64, 116, 154, 206, 244, 296, 334]) {
+    const ang = (deg * Math.PI) / 180;
+    lightBollardItems.push({
+      x: Math.cos(ang) * plazaLightR,
+      y: 0.06,
+      z: Math.sin(ang) * plazaLightR,
+      rotY: -ang,
+    });
+  }
+  for (const deg of [0, 90, 180, 270]) {
+    const ang = (deg * Math.PI) / 180;
+    lightBollardItems.push({
+      x: FOUNTAIN_POS.x + Math.cos(ang) * 4.95,
+      y: 0.08,
+      z: FOUNTAIN_POS.z + Math.sin(ang) * 4.95,
+      rotY: -ang,
+    });
+  }
+  // 沿天府大道与蜀都大道靠近核心区的人行道景观节点补充暖光地灯柱
+  for (const { chunk, lamps } of renderBuckets) {
+    const chunkLights = [];
+    for (let i = 0; i < lamps.length; i += 2) {
+      const [lx, lz] = lamps[i];
+      let bx = lx;
+      let bz = lz;
+      let rotY = 0;
+      if (Math.abs(Math.abs(lz) - 11.5) < 0.2) {
+        bx = lx - 1.8;
+        bz = lz + (lz > 0 ? 0.55 : -0.55);
+        rotY = lz > 0 ? Math.PI : 0;
+      } else {
+        bx = lx + (lx > 0 ? 0.55 : -0.55);
+        bz = lz - 1.8;
+        rotY = lx > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+      }
+      if (isInRiver(bx, bz, 4) || isInReservedZone(bx, bz, 2)) continue;
+      chunkLights.push({ x: bx, y: 0.02, z: bz, rotY });
+    }
+    if (chunkLights.length > 0) {
+      bollardProps.addLightBollards(chunk.detailGroup, chunkLights, colliders);
+      chunk.hasContent = true;
+    }
+  }
+  bollardProps.addLightBollards(worldRoot, lightBollardItems, colliders);
+
+  // 异步加载 Blender 减面优化版双分类垃圾桶 GLB（121.6 KB / 5,902 tris），合并为 2 Draw Calls 的 InstancedMesh 沿主干道与广场人行道布置
+  const trashBinPlacements = [
+    { x: 14.2, z: -15.6, rotY: -Math.PI * 0.25 },
+    { x: -14.2, z: 15.6, rotY: Math.PI * 0.75 },
+    { x: 16.5, z: -22.0, rotY: -Math.PI * 0.5 },
+  ];
+  for (const { lamps } of renderBuckets) {
+    for (let i = 0; i < lamps.length; i += 2) {
+      const [lx, lz] = lamps[i];
+      let bx = lx;
+      let bz = lz;
+      let rotY = 0;
+      if (Math.abs(Math.abs(lz) - 11.5) < 0.2) {
+        bx = lx + 1.8;
+        bz = lz + (lz > 0 ? 0.6 : -0.6);
+        rotY = lz > 0 ? Math.PI : 0;
+      } else {
+        bx = lx + (lx > 0 ? 0.6 : -0.6);
+        bz = lz + 1.8;
+        rotY = lx > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+      }
+      if (isInRiver(bx, bz, 4) || isInReservedZone(bx, bz, 2)) continue;
+      trashBinPlacements.push({ x: bx, z: bz, rotY });
+    }
+  }
+  for (const tb of trashBinPlacements) {
+    colliders.push({ x: tb.x, z: tb.z, radius: 0.65, height: 1.35, standable: false });
+  }
+  if (trashBinPlacements.length > 0) {
+    const trashLoader = new GLTFLoader();
+    trashLoader.load(
+      '/models/trash-bin.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            scale: 1.15,
+            centerXZ: true,
+            groundMinY: true,
+          });
+          const binGroup = new THREE.Group();
+          binGroup.name = 'ChengduTrashBins';
+          const matDummy = new THREE.Object3D();
+          const identityMat = new THREE.Matrix4();
+          for (const part of parts) {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            const inst = new THREE.InstancedMesh(geom, part.material, trashBinPlacements.length);
+            inst.castShadow = part.castShadow;
+            inst.receiveShadow = part.receiveShadow;
+            for (let i = 0; i < trashBinPlacements.length; i++) {
+              const tb = trashBinPlacements[i];
+              matDummy.position.set(tb.x, 0.02, tb.z);
+              matDummy.rotation.set(0, tb.rotY, 0);
+              matDummy.scale.set(1, 1, 1);
+              matDummy.updateMatrix();
+              inst.setMatrixAt(i, matDummy.matrix);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            binGroup.add(inst);
+          }
+          worldRoot.add(binGroup);
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[ChengduWorld] trash-bin.glb 加载失败:', err);
+      }
+    );
+  }
+
+  // 异步加载 Blender 减面优化版成都公交站台 GLB（162.5 KB / 6,122 tris / 含 3 张打包贴图），沿天府大道、蜀都大道与一环路公交线人行道布置
+  const busShelterCandidates = [
+    // 天府广场周边（出生点附近立即可见）
+    { x: 30, z: -13.4, rotY: 0 },
+    { x: -34, z: 13.4, rotY: Math.PI },
+    { x: -14.4, z: 38, rotY: Math.PI * 0.5 },
+    { x: 14.4, z: -48, rotY: -Math.PI * 0.5 },
+    // 天府大道沿线
+    { x: 14.4, z: 96, rotY: -Math.PI * 0.5 },
+    { x: -14.4, z: -102, rotY: Math.PI * 0.5 },
+    { x: 14.4, z: 204, rotY: -Math.PI * 0.5 },
+    { x: -14.4, z: -204, rotY: Math.PI * 0.5 },
+    // 蜀都大道沿线
+    { x: 96, z: -13.4, rotY: 0 },
+    { x: -96, z: 13.4, rotY: Math.PI },
+    { x: 204, z: 13.4, rotY: Math.PI },
+    { x: -204, z: -13.4, rotY: 0 },
+    // 一环路公交巡游线（与一环小巴呼应）
+    { x: -72, z: -149.2, rotY: 0 },
+    { x: 72, z: 149.2, rotY: Math.PI },
+    { x: -149.2, z: 72, rotY: Math.PI * 0.5 },
+    { x: 149.2, z: -72, rotY: -Math.PI * 0.5 },
+  ];
+  const busShelterPlacements = busShelterCandidates.filter(
+    (s) => !isInRiver(s.x, s.z, 6) && !isInReservedZone(s.x, s.z, 4)
+  );
+  for (const bs of busShelterPlacements) {
+    colliders.push({ x: bs.x, z: bs.z, radius: 2.15, height: 3.0, standable: false });
+  }
+  if (busShelterPlacements.length > 0) {
+    const shelterLoader = new GLTFLoader();
+    shelterLoader.load(
+      '/models/bus-shelter.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            scale: 1.08,
+            centerXZ: true,
+            groundMinY: true,
+          });
+          const shelterGroup = new THREE.Group();
+          shelterGroup.name = 'ChengduBusShelters';
+          const matDummy = new THREE.Object3D();
+          const identityMat = new THREE.Matrix4();
+          for (const part of parts) {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            const inst = new THREE.InstancedMesh(geom, part.material, busShelterPlacements.length);
+            inst.castShadow = part.castShadow;
+            inst.receiveShadow = part.receiveShadow;
+            for (let i = 0; i < busShelterPlacements.length; i++) {
+              const bs = busShelterPlacements[i];
+              matDummy.position.set(bs.x, 0.02, bs.z);
+              matDummy.rotation.set(0, bs.rotY, 0);
+              matDummy.scale.set(1, 1, 1);
+              matDummy.updateMatrix();
+              inst.setMatrixAt(i, matDummy.matrix);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            shelterGroup.add(inst);
+          }
+          worldRoot.add(shelterGroup);
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[ChengduWorld] bus-shelter.glb 加载失败:', err);
+      }
+    );
+  }
+
+  // 异步加载 Blender 减面优化版蜀都大道悬臂红绿灯 GLB（163.5 KB / 6,218 tris / 含烘焙 512×256 路牌贴图），
+  // 使用 centerXZ: false 保持灯杆底座位于原点，通过 InstancedMesh 合批布置于天府广场及蜀都大道一环路口人行道
+  const trafficLightGlowMats = [];
+  let isTrafficLightSunset = false;
+  const trafficLightCandidates = [
+    // 天府广场东西口（蜀都大道）
+    { x: -21.0, z: 10.0, rotY: -Math.PI * 0.5 },
+    { x: -21.0, z: -10.0, rotY: Math.PI * 0.5 },
+    { x: 21.0, z: 10.0, rotY: -Math.PI * 0.5 },
+    { x: 21.0, z: -10.0, rotY: Math.PI * 0.5 },
+    // 天府广场南北口（天府大道）
+    { x: 11.2, z: -21.5, rotY: 0 },
+    { x: -11.2, z: 21.5, rotY: Math.PI },
+    // 蜀都大道 × 西一环路口
+    { x: -149.5, z: 10.0, rotY: -Math.PI * 0.5 },
+    { x: -130.5, z: -10.0, rotY: Math.PI * 0.5 },
+    // 蜀都大道 × 东一环路口
+    { x: 130.5, z: 10.0, rotY: -Math.PI * 0.5 },
+    { x: 149.5, z: -10.0, rotY: Math.PI * 0.5 },
+  ];
+  const trafficLightPlacements = trafficLightCandidates.filter(
+    (p) => !isInRiver(p.x, p.z, 5)
+  );
+  for (const tl of trafficLightPlacements) {
+    colliders.push({ x: tl.x, z: tl.z, radius: 0.42, height: 6.4, standable: false });
+  }
+  if (trafficLightPlacements.length > 0) {
+    const trafficLightLoader = new GLTFLoader();
+    trafficLightLoader.load(
+      '/models/traffic-light-shudu.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            scale: 1.18,
+            centerXZ: false,
+            groundMinY: true,
+          });
+          const tlGroup = new THREE.Group();
+          tlGroup.name = 'ChengduTrafficLights';
+          const matDummy = new THREE.Object3D();
+          const identityMat = new THREE.Matrix4();
+          for (const part of parts) {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            if (part.material && part.material.emissive && part.material.emissiveIntensity > 0.5) {
+              const baseIntensity = part.material.emissiveIntensity;
+              trafficLightGlowMats.push({ mat: part.material, baseIntensity });
+              if (isTrafficLightSunset) {
+                part.material.emissiveIntensity = baseIntensity * 1.45;
+              }
+            }
+            const inst = new THREE.InstancedMesh(geom, part.material, trafficLightPlacements.length);
+            inst.castShadow = part.castShadow;
+            inst.receiveShadow = part.receiveShadow;
+            for (let i = 0; i < trafficLightPlacements.length; i++) {
+              const tl = trafficLightPlacements[i];
+              matDummy.position.set(tl.x, 0.02, tl.z);
+              matDummy.rotation.set(0, tl.rotY, 0);
+              matDummy.scale.set(1, 1, 1);
+              matDummy.updateMatrix();
+              inst.setMatrixAt(i, matDummy.matrix);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            tlGroup.add(inst);
+          }
+          worldRoot.add(tlGroup);
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[ChengduWorld] traffic-light-shudu.glb 加载失败:', err);
+      }
+    );
+  }
+
+  // 异步加载 Blender 减面优化版园林绿植三件套 GLB（flowerbed 185.3 KB / trimmed-hedge 94.4 KB / grass-tuft 14.4 KB），
+  // 烘焙顶点色零贴图并通过 optimizeGlbParts + InstancedMesh 合批（全场仅 4~5 Draw Calls）沿广场与主干道人行道绿化带布置
+  const flowerbedPlacements = [];
+  const hedgePlacements = [];
+  const grassTuftPlacements = [];
+
+  // 天府广场四象限外缘花坛 + 草丛点缀
+  const plazaFlowerR = M.plazaRadius + 1.45;
+  for (const deg of [45, 135, 225, 315]) {
+    const ang = (deg * Math.PI) / 180;
+    const fx = Math.cos(ang) * plazaFlowerR;
+    const fz = Math.sin(ang) * plazaFlowerR;
+    flowerbedPlacements.push({ x: fx, z: fz, rotY: -ang, scale: 1.08 });
+    for (const offDeg of [-9, 9]) {
+      const gAng = ((deg + offDeg) * Math.PI) / 180;
+      grassTuftPlacements.push({
+        x: Math.cos(gAng) * (plazaFlowerR + 0.35),
+        z: Math.sin(gAng) * (plazaFlowerR + 0.35),
+        rotY: gAng * 2.1,
+        scale: 1.05 + (Math.abs(offDeg) % 3) * 0.1,
+      });
+    }
+  }
+
+  // 中心喷泉小广场四角花坛 + 草丛
+  for (const deg of [45, 135, 225, 315]) {
+    const ang = (deg * Math.PI) / 180;
+    const fx = FOUNTAIN_POS.x + Math.cos(ang) * 6.3;
+    const fz = FOUNTAIN_POS.z + Math.sin(ang) * 6.3;
+    if (!isOnMainRoad(fx, fz, 1.5)) {
+      flowerbedPlacements.push({ x: fx, z: fz, rotY: -ang, scale: 1.02 });
+      for (const side of [-1, 1]) {
+        const tx = -Math.sin(ang) * side * 1.75;
+        const tz = Math.cos(ang) * side * 1.75;
+        grassTuftPlacements.push({
+          x: fx + tx,
+          z: fz + tz,
+          rotY: ang + side * 1.2,
+          scale: side > 0 ? 1.15 : 0.95,
+        });
+      }
+    }
+  }
+
+  // 天府大道与蜀都大道人行道绿化带（避开路灯/垃圾桶/防撞柱与主干道路面）
+  for (const { lamps } of renderBuckets) {
+    for (let i = 0; i < lamps.length; i++) {
+      const [lx, lz] = lamps[i];
+      const isShudu = Math.abs(Math.abs(lz) - 11.5) < 0.2;
+      const gx = isShudu ? lx + 14.0 : lx + (lx > 0 ? 2.1 : -2.1);
+      const gz = isShudu ? lz + (lz > 0 ? 2.1 : -2.1) : lz + 14.0;
+      const rotY = isShudu ? Math.PI * 0.5 : 0;
+      if (Math.abs(gx) > 465 || Math.abs(gz) > 465) continue;
+      if (isInRiver(gx, gz, 4.5) || isInReservedZone(gx, gz, 3.0) || isOnMainRoad(gx, gz, 1.5)) continue;
+
+      if (i % 2 === 0) {
+        flowerbedPlacements.push({ x: gx, z: gz, rotY, scale: 1.05 });
+      } else {
+        hedgePlacements.push({ x: gx, z: gz, rotY, scale: 1.18 });
+      }
+      for (const endSign of [-1, 1]) {
+        const offset = endSign * 1.7;
+        const tx = gx + (isShudu ? offset : 0);
+        const tz = gz + (isShudu ? 0 : offset);
+        if (!isInRiver(tx, tz, 4.0) && !isInReservedZone(tx, tz, 2.5) && !isOnMainRoad(tx, tz, 1.0)) {
+          grassTuftPlacements.push({
+            x: tx,
+            z: tz,
+            rotY: ((tx * 1.7 + tz * 2.3) % 6.2831853),
+            scale: endSign > 0 ? 1.18 : 0.96,
+          });
+        }
+      }
+    }
+  }
+
+  for (const fb of flowerbedPlacements) {
+    colliders.push({ x: fb.x, z: fb.z, radius: 1.0, height: 0.78, standable: false });
+  }
+  for (const hg of hedgePlacements) {
+    colliders.push({ x: hg.x, z: hg.z, radius: 0.85, height: 0.88, standable: false });
+  }
+
+  const gardenLoader = new GLTFLoader();
+  function loadInstancedGardenAsset(url, groupName, placements, classifyMaterial) {
+    if (placements.length === 0) return;
+    gardenLoader.load(
+      url,
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            scale: 1.0,
+            centerXZ: true,
+            groundMinY: true,
+            classifyMaterial,
+          });
+          const grp = new THREE.Group();
+          grp.name = groupName;
+          const matDummy = new THREE.Object3D();
+          const identityMat = new THREE.Matrix4();
+          for (const part of parts) {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            const inst = new THREE.InstancedMesh(geom, part.material, placements.length);
+            inst.castShadow = part.castShadow;
+            inst.receiveShadow = part.receiveShadow;
+            for (let i = 0; i < placements.length; i++) {
+              const p = placements[i];
+              matDummy.position.set(p.x, 0.02, p.z);
+              matDummy.rotation.set(0, p.rotY, 0);
+              matDummy.scale.setScalar(p.scale || 1.0);
+              matDummy.updateMatrix();
+              inst.setMatrixAt(i, matDummy.matrix);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            grp.add(inst);
+          }
+          worldRoot.add(grp);
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn(`[ChengduWorld] ${url} 加载失败:`, err);
+      }
+    );
+  }
+
+  loadInstancedGardenAsset(
+    '/models/flowerbed.glb',
+    'ChengduFlowerbeds',
+    flowerbedPlacements,
+    (mat) => {
+      const n = (mat.name || '').toLowerCase();
+      if (n.includes('foliage') || n.includes('flower') || n.includes('leaf') || n.includes('petal')) {
+        return { bucket: 'foliage', side: THREE.DoubleSide, castShadow: true, receiveShadow: true };
+      }
+      return null;
+    }
+  );
+
+  loadInstancedGardenAsset(
+    '/models/trimmed-hedge.glb',
+    'ChengduTrimmedHedges',
+    hedgePlacements,
+    (mat) => {
+      const n = (mat.name || '').toLowerCase();
+      if (n.includes('leaf') || n.includes('leaves')) {
+        return { bucket: 'foliage', side: THREE.DoubleSide, castShadow: true, receiveShadow: true };
+      }
+      return null;
+    }
+  );
+
+  loadInstancedGardenAsset(
+    '/models/grass-tuft.glb',
+    'ChengduGrassTufts',
+    grassTuftPlacements,
+    () => ({ bucket: 'grass', side: THREE.DoubleSide, castShadow: false, receiveShadow: true })
+  );
+
+  // 异步加载 Blender 减面优化版路面细节三件套 GLB（manhole-cover 96KB / drain-grate 19KB / speed-bump 52KB），
+  // 通过 optimizeGlbParts + InstancedMesh 合批沿主干道、一环路及关键路口布置（无碰撞阻挡，可直接平滑碾压/骑行通过）
+  const manholePlacements = [
+    { x: 3.6, z: -20.5, rotY: 0.4 },
+    { x: -3.6, z: 20.5, rotY: 2.1 },
+    { x: -20.5, z: -3.4, rotY: 1.2 },
+    { x: 20.5, z: 3.4, rotY: 3.8 },
+  ];
+  for (let z = -440, idx = 0; z <= 440; z += 42, idx++) {
+    if (
+      Math.abs(z) < 26 ||
+      Math.abs(Math.abs(z) - r1) < 12 ||
+      Math.abs(Math.abs(z) - r2) < 14 ||
+      Math.abs(Math.abs(z) - 380) < 10
+    ) {
+      continue;
+    }
+    const mx = idx % 2 === 0 ? 4.2 : -4.2;
+    if (!isInRiver(mx, z, 5) && !isInReservedZone(mx, z, 2)) {
+      manholePlacements.push({ x: mx, z, rotY: (mx * 0.7 + z * 1.1) % 6.2831853 });
+    }
+  }
+  for (let x = -440, idx = 0; x <= 440; x += 42, idx++) {
+    if (
+      Math.abs(x) < 26 ||
+      Math.abs(Math.abs(x) - r1) < 12 ||
+      Math.abs(Math.abs(x) - r2) < 14 ||
+      Math.abs(Math.abs(x) - 380) < 10
+    ) {
+      continue;
+    }
+    const mz = idx % 2 === 0 ? 3.8 : -3.8;
+    if (!isInRiver(x, mz, 5) && !isInReservedZone(x, mz, 2)) {
+      manholePlacements.push({ x, z: mz, rotY: (x * 0.7 + mz * 1.1) % 6.2831853 });
+    }
+  }
+  for (let t = -r1 + 28, idx = 0; t <= r1 - 28; t += 56, idx++) {
+    if (Math.abs(t) < 16) continue;
+    const off = idx % 2 === 0 ? 2.8 : -2.8;
+    const ringSpots = [
+      [t, -r1 + off],
+      [t, r1 + off],
+      [-r1 + off, t],
+      [r1 + off, t],
+    ];
+    for (const [mx, mz] of ringSpots) {
+      if (!isInRiver(mx, mz, 5) && !isInReservedZone(mx, mz, 2)) {
+        manholePlacements.push({ x: mx, z: mz, rotY: (mx * 0.7 + mz * 1.1) % 6.2831853 });
+      }
+    }
+  }
+
+  const drainGratePlacements = [];
+  const tianfuCurbX = M.tianfuHalfW - 0.35;
+  for (let z = -448; z <= 448; z += 32) {
+    if (
+      Math.abs(z) < 24 ||
+      Math.abs(Math.abs(z) - r1) < 14 ||
+      Math.abs(Math.abs(z) - r2) < 16 ||
+      Math.abs(Math.abs(z) - 380) < 10
+    ) {
+      continue;
+    }
+    for (const side of [-1, 1]) {
+      const dx = side * tianfuCurbX;
+      if (!isInRiver(dx, z, 6) && !isInReservedZone(dx, z, 3)) {
+        drainGratePlacements.push({ x: dx, z, rotY: 0 });
+      }
+    }
+  }
+  const shuduCurbZ = M.shuduHalfW - 0.35;
+  for (let x = -448; x <= 448; x += 32) {
+    if (
+      Math.abs(x) < 24 ||
+      Math.abs(Math.abs(x) - r1) < 14 ||
+      Math.abs(Math.abs(x) - r2) < 16 ||
+      Math.abs(Math.abs(x) - 380) < 10
+    ) {
+      continue;
+    }
+    for (const side of [-1, 1]) {
+      const dz = side * shuduCurbZ;
+      if (!isInRiver(x, dz, 6) && !isInReservedZone(x, dz, 3)) {
+        drainGratePlacements.push({ x, z: dz, rotY: Math.PI * 0.5 });
+      }
+    }
+  }
+  for (let t = -r1 + 28; t <= r1 - 28; t += 48) {
+    if (Math.abs(t) < 18) continue;
+    for (const curbOffset of [r1 - 6.15, r1 + 6.15]) {
+      const ringDrains = [
+        { x: t, z: -curbOffset, rotY: Math.PI * 0.5 },
+        { x: t, z: curbOffset, rotY: Math.PI * 0.5 },
+        { x: -curbOffset, z: t, rotY: 0 },
+        { x: curbOffset, z: t, rotY: 0 },
+      ];
+      for (const rd of ringDrains) {
+        if (!isInRiver(rd.x, rd.z, 6) && !isInReservedZone(rd.x, rd.z, 3)) {
+          drainGratePlacements.push(rd);
+        }
+      }
+    }
+  }
+
+  const speedBumpPlacements = [];
+  function addSpeedBumpStrip(cx, cz, axis, segCount = 3) {
+    if (isInRiver(cx, cz, 5)) return;
+    const step = 1.32;
+    const start = -((segCount - 1) * 0.5) * step;
+    const rotY = axis === 'x' ? Math.PI * 0.5 : 0;
+    for (let i = 0; i < segCount; i++) {
+      const off = start + i * step;
+      const sx = axis === 'x' ? cx + off : cx;
+      const sz = axis === 'z' ? cz + off : cz;
+      speedBumpPlacements.push({ x: sx, z: sz, rotY });
+    }
+  }
+  const speedBumpStrips = [
+    // 天府广场四向出入口
+    [4.6, -23.5, 'x', 3], [-4.6, -23.5, 'x', 3],
+    [4.6, 23.5, 'x', 3], [-4.6, 23.5, 'x', 3],
+    [23.5, 4.1, 'z', 3], [23.5, -4.1, 'z', 3],
+    [-23.5, 4.1, 'z', 3], [-23.5, -4.1, 'z', 3],
+    // 4S 车行入口前
+    [-49, -27.5, 'x', 4],
+    // 蜀都大道 × 东西一环路口前
+    [124, 4.1, 'z', 3], [124, -4.1, 'z', 3],
+    [-124, 4.1, 'z', 3], [-124, -4.1, 'z', 3],
+    // 天府大道 × 南北一环路口前
+    [4.6, 124, 'x', 3], [-4.6, 124, 'x', 3],
+    [4.6, -124, 'x', 3], [-4.6, -124, 'x', 3],
+    // 交子之环南北入口
+    [4.6, 196, 'x', 3], [-4.6, 196, 'x', 3],
+    [4.6, 244, 'x', 3], [-4.6, 244, 'x', 3],
+    // 熊猫基地入口前
+    [4.6, -304, 'x', 3], [-4.6, -304, 'x', 3],
+  ];
+  for (const [bx, bz, axis, count] of speedBumpStrips) {
+    addSpeedBumpStrip(bx, bz, axis, count);
+  }
+
+  const roadSurfaceLoader = new GLTFLoader();
+  function loadRoadSurfaceAsset(url, groupName, placements, { scale = 1.0, y = 0.016 } = {}) {
+    if (placements.length === 0) return;
+    roadSurfaceLoader.load(
+      url,
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            scale,
+            centerXZ: true,
+            groundMinY: true,
+          });
+          const grp = new THREE.Group();
+          grp.name = groupName;
+          const matDummy = new THREE.Object3D();
+          const identityMat = new THREE.Matrix4();
+          for (const part of parts) {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            const inst = new THREE.InstancedMesh(geom, part.material, placements.length);
+            inst.castShadow = false;
+            inst.receiveShadow = true;
+            for (let i = 0; i < placements.length; i++) {
+              const p = placements[i];
+              matDummy.position.set(p.x, y, p.z);
+              matDummy.rotation.set(0, p.rotY, 0);
+              matDummy.scale.set(1, 1, 1);
+              matDummy.updateMatrix();
+              inst.setMatrixAt(i, matDummy.matrix);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            grp.add(inst);
+          }
+          worldRoot.add(grp);
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn(`[ChengduWorld] ${url} 加载失败:`, err);
+      }
+    );
+  }
+
+  loadRoadSurfaceAsset('/models/manhole-cover.glb', 'ChengduManholeCovers', manholePlacements, { scale: 1.25, y: 0.018 });
+  loadRoadSurfaceAsset('/models/drain-grate.glb', 'ChengduDrainGrates', drainGratePlacements, { scale: 1.1, y: -0.04 });
+  loadRoadSurfaceAsset('/models/speed-bump.glb', 'ChengduSpeedBumps', speedBumpPlacements, { scale: 1.3, y: 0.015 });
+
+  // 异步加载 Blender 减面优化版银杏树 GLB（173.8 KB / 4,636 tris / 4 材质），按 Chunk 合批替换为 InstancedMesh
+  if (ginkgoChunkBindings.length > 0) {
+    const ginkgoLoader = new GLTFLoader();
+    ginkgoLoader.load(
+      '/models/ginkgo-tree.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            centerXZ: true,
+            groundMinY: true,
+            classifyMaterial: (mat) => {
+              const mName = mat.name || '';
+              if (mName.includes('Leaves')) {
+                return { bucket: 'ginkgo_leaves', side: THREE.DoubleSide, castShadow: true, receiveShadow: false };
+              }
+              return null;
+            },
+          });
+          if (parts.length === 0) return;
+
+          const identityMat = new THREE.Matrix4();
+          const bakedParts = parts.map((part) => {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            return {
+              geometry: geom,
+              material: part.material,
+              castShadow: part.castShadow,
+              receiveShadow: part.receiveShadow,
+            };
+          });
+
+          const ginkgoDummy = new THREE.Object3D();
+          for (const { chunk, ginkgoTrees, fallbackMeshes } of ginkgoChunkBindings) {
+            for (const part of bakedParts) {
+              const inst = new THREE.InstancedMesh(part.geometry, part.material, ginkgoTrees.length);
+              inst.castShadow = part.castShadow;
+              inst.receiveShadow = part.receiveShadow;
+              for (let i = 0; i < ginkgoTrees.length; i++) {
+                const tr = ginkgoTrees[i];
+                const s = 1.32 * tr.scale;
+                const yaw = ((tr.x * 13.7 + tr.z * 7.3) % 6.2831853);
+                ginkgoDummy.position.set(tr.x, 0.02, tr.z);
+                ginkgoDummy.rotation.set(0, yaw, 0);
+                ginkgoDummy.scale.set(s, s, s);
+                ginkgoDummy.updateMatrix();
+                inst.setMatrixAt(i, ginkgoDummy.matrix);
+              }
+              inst.instanceMatrix.needsUpdate = true;
+              inst.computeBoundingSphere();
+              chunk.group.add(inst);
+            }
+            for (const fm of fallbackMeshes) {
+              chunk.group.remove(fm);
+            }
+          }
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[createChengduWorld] ginkgo-tree.glb 加载失败，保留低模占位银杏树:', err);
+      }
+    );
+  }
+
+  // 按片区分流路灯：西区(宽窄/锦里)、北区(熊猫基地)及蜀都大道核心段采用中式仿古宫灯路灯 chinese-street-lamp.glb，其余现代干道采用双臂莲花路灯 lotus-street-lamp.glb
+  const isChineseLampSpot = (lx, lz) => {
+    const dist = getChengduDistrict(lx, lz);
+    if (dist.id === 'west' || dist.id === 'north') return true;
+    return Math.abs(Math.abs(lz) - 11.5) < 0.25 && Math.abs(lx) < 90;
+  };
+  const lotusLampBindings = [];
+  const chineseLampBindings = [];
+  for (const binding of lampChunkBindings) {
+    const chineseList = [];
+    const lotusList = [];
+    for (const item of binding.lamps) {
+      if (isChineseLampSpot(item[0], item[1])) chineseList.push(item);
+      else lotusList.push(item);
+    }
+    binding.pendingLoaders = (chineseList.length > 0 ? 1 : 0) + (lotusList.length > 0 ? 1 : 0);
+    if (lotusList.length > 0) lotusLampBindings.push({ binding, chunk: binding.chunk, lamps: lotusList });
+    if (chineseList.length > 0) chineseLampBindings.push({ binding, chunk: binding.chunk, lamps: chineseList });
+  }
+  const finishLampFallback = (binding) => {
+    binding.pendingLoaders -= 1;
+    if (binding.pendingLoaders <= 0 && !binding.fallbackRemoved) {
+      binding.fallbackRemoved = true;
+      for (const fm of binding.fallbackMeshes) {
+        binding.chunk.group.remove(fm);
+      }
+    }
+  };
+
+  // 异步加载 Blender 减面优化版双臂莲花路灯 GLB（146.2 KB / 6,166 tris / 4 材质），按 Chunk 合批替换为 InstancedMesh
+  if (lotusLampBindings.length > 0) {
+    const lotusLampLoader = new GLTFLoader();
+    lotusLampLoader.load(
+      '/models/lotus-street-lamp.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          gltf.scene.updateMatrixWorld(true);
+          const parts = [];
+          gltf.scene.traverse((child) => {
+            if (!child.isMesh || !child.geometry) return;
+            const geom = child.geometry.clone();
+            geom.applyMatrix4(child.matrixWorld);
+            const mat = child.material;
+            const matName = (mat && mat.name) || '';
+            const isGlass = child.name.includes('LotusGlass') || matName.includes('LotusGlass');
+            if (isGlass && mat) {
+              mat.emissive = new THREE.Color(0xffd28a);
+              mat.emissiveIntensity = currentTimeOfDay === 'sunset' ? 2.4 : 0.25;
+              lotusLampGlassMats.push(mat);
+            }
+            parts.push({
+              geometry: geom,
+              material: mat,
+              castShadow: !isGlass,
+              receiveShadow: !isGlass,
+            });
+          });
+          if (parts.length === 0) return;
+
+          const lampDummy = new THREE.Object3D();
+          for (const { binding, chunk, lamps } of lotusLampBindings) {
+            for (const part of parts) {
+              const inst = new THREE.InstancedMesh(part.geometry, part.material, lamps.length);
+              inst.castShadow = part.castShadow;
+              inst.receiveShadow = part.receiveShadow;
+              for (let i = 0; i < lamps.length; i++) {
+                const [lx, lz, rotY = 0] = lamps[i];
+                lampDummy.position.set(lx, 0.02, lz);
+                lampDummy.rotation.set(0, rotY, 0);
+                lampDummy.scale.setScalar(1.08);
+                lampDummy.updateMatrix();
+                inst.setMatrixAt(i, lampDummy.matrix);
+              }
+              inst.instanceMatrix.needsUpdate = true;
+              inst.computeBoundingSphere();
+              chunk.group.add(inst);
+            }
+            finishLampFallback(binding);
+          }
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[createChengduWorld] lotus-street-lamp.glb 加载失败，保留低模占位路灯:', err);
+      }
+    );
+  }
+
+  // 异步加载 Blender 减面优化版中式仿古宫灯路灯 GLB（182.0 KB / 4,988 tris），经 optimizeGlbParts 合并为 4 Draw Calls 的 InstancedMesh
+  const heroChineseLamps = [
+    { x: -16.5, z: -16.5, yaw: Math.PI * 0.25 },
+    { x: 16.5, z: -16.5, yaw: -Math.PI * 0.25 },
+    { x: -16.5, z: 16.5, yaw: Math.PI * 0.75 },
+    { x: 16.5, z: 16.5, yaw: -Math.PI * 0.75 },
+  ];
+  for (const hl of heroChineseLamps) {
+    colliders.push({ x: hl.x, z: hl.z, radius: 0.34, height: 4.3, standable: false });
+  }
+  if (chineseLampBindings.length > 0 || heroChineseLamps.length > 0) {
+    const chineseLampLoader = new GLTFLoader();
+    chineseLampLoader.load(
+      '/models/chinese-street-lamp.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            scale: 1.0,
+            centerXZ: false,
+            groundMinY: true,
+            classifyMaterial: (mat) => {
+              const n = (mat.name || '').toLowerCase();
+              if (n.includes('lanternglow') || n.includes('glow')) {
+                return { bucket: 'lamp_lantern_glow', castShadow: false, receiveShadow: false };
+              }
+              return null;
+            },
+          });
+          if (parts.length === 0) return;
+
+          const identityMat = new THREE.Matrix4();
+          const isSunsetNow = currentTimeOfDay === 'sunset';
+          const bakedParts = parts.map((part) => {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            if (part.bucket === 'lamp_lantern_glow' || (part.material && part.material.emissive && part.material.emissive.getHex() > 0)) {
+              part.material.emissiveIntensity = isSunsetNow ? 2.8 : 0.55;
+              chineseLampGlowMats.push(part.material);
+            }
+            return {
+              geometry: geom,
+              material: part.material,
+              castShadow: part.castShadow,
+              receiveShadow: part.receiveShadow,
+            };
+          });
+
+          const lampDummy = new THREE.Object3D();
+          if (heroChineseLamps.length > 0) {
+            const heroLampGroup = new THREE.Group();
+            heroLampGroup.name = 'ChengduHeroChineseLamps';
+            for (const part of bakedParts) {
+              const inst = new THREE.InstancedMesh(part.geometry, part.material, heroChineseLamps.length);
+              inst.castShadow = part.castShadow;
+              inst.receiveShadow = part.receiveShadow;
+              for (let i = 0; i < heroChineseLamps.length; i++) {
+                const hl = heroChineseLamps[i];
+                lampDummy.position.set(hl.x, 0.04, hl.z);
+                lampDummy.rotation.set(0, hl.yaw, 0);
+                lampDummy.scale.set(1, 1, 1);
+                lampDummy.updateMatrix();
+                inst.setMatrixAt(i, lampDummy.matrix);
+              }
+              inst.instanceMatrix.needsUpdate = true;
+              inst.computeBoundingSphere();
+              heroLampGroup.add(inst);
+            }
+            worldRoot.add(heroLampGroup);
+          }
+
+          for (const { binding, chunk, lamps } of chineseLampBindings) {
+            for (const part of bakedParts) {
+              const inst = new THREE.InstancedMesh(part.geometry, part.material, lamps.length);
+              inst.castShadow = part.castShadow;
+              inst.receiveShadow = part.receiveShadow;
+              for (let i = 0; i < lamps.length; i++) {
+                const [lx, lz] = lamps[i];
+                const isShudu = Math.abs(Math.abs(lz) - 11.5) < 0.25;
+                const yaw = isShudu
+                  ? (lz > 0 ? Math.PI : 0)
+                  : (lx > 0 ? -Math.PI * 0.5 : Math.PI * 0.5);
+                lampDummy.position.set(lx, 0.02, lz);
+                lampDummy.rotation.set(0, yaw, 0);
+                lampDummy.scale.set(1, 1, 1);
+                lampDummy.updateMatrix();
+                inst.setMatrixAt(i, lampDummy.matrix);
+              }
+              inst.instanceMatrix.needsUpdate = true;
+              inst.computeBoundingSphere();
+              chunk.group.add(inst);
+            }
+            finishLampFallback(binding);
+          }
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[createChengduWorld] chinese-street-lamp.glb 加载失败，保留低模占位路灯:', err);
+      }
+    );
+  }
+
+  // 异步加载 Blender 减面优化版法国梧桐 GLB（206.1 KB / 4,958 tris），替换东区绿树并在天府广场外侧人行道点缀 4 棵精品展示树
+  const heroPlaneTrees = [
+    { x: 25.5, z: 15.5, scale: 1.05 },
+    { x: -25.5, z: 15.5, scale: 1.02 },
+    { x: -25.5, z: -15.5, scale: 1.08 },
+    { x: 31.5, z: -15.5, scale: 1.04 },
+  ];
+  for (const ht of heroPlaneTrees) {
+    colliders.push({ x: ht.x, z: ht.z, radius: 0.78 * ht.scale, height: 4.6 * ht.scale, standable: false });
+  }
+  if (planeTreeChunkBindings.length > 0 || heroPlaneTrees.length > 0) {
+    const planeLoader = new GLTFLoader();
+    planeLoader.load(
+      '/models/plane-tree.glb',
+      (gltf) => {
+        scheduleGlbTask(() => {
+          const { parts } = optimizeGlbParts(gltf.scene, {
+            centerXZ: true,
+            groundMinY: true,
+            classifyMaterial: (mat) => {
+              if (mat.name && mat.name.includes('Leaves')) {
+                return { bucket: 'leaves', side: THREE.DoubleSide, castShadow: true, receiveShadow: false };
+              }
+              return null;
+            },
+          });
+          if (parts.length === 0) return;
+
+          const identityMat = new THREE.Matrix4();
+          const bakedParts = parts.map((part) => {
+            let geom = part.geometry;
+            if (part.localMatrix && !part.localMatrix.equals(identityMat)) {
+              geom = part.geometry.clone();
+              geom.applyMatrix4(part.localMatrix);
+            }
+            return {
+              geometry: geom,
+              material: part.material,
+              castShadow: part.castShadow,
+              receiveShadow: part.receiveShadow,
+            };
+          });
+
+          const ptDummy = new THREE.Object3D();
+          const mountPlaneInstances = (targetGroup, list) => {
+            for (const part of bakedParts) {
+              const inst = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+              inst.castShadow = part.castShadow;
+              inst.receiveShadow = part.receiveShadow;
+              for (let i = 0; i < list.length; i++) {
+                const tr = list[i];
+                const s = 1.22 * tr.scale;
+                const yaw = ((tr.x * 11.3 + tr.z * 9.7) % 6.2831853);
+                ptDummy.position.set(tr.x, 0.02, tr.z);
+                ptDummy.rotation.set(0, yaw, 0);
+                ptDummy.scale.set(s, s, s);
+                ptDummy.updateMatrix();
+                inst.setMatrixAt(i, ptDummy.matrix);
+              }
+              inst.instanceMatrix.needsUpdate = true;
+              inst.computeBoundingSphere();
+              targetGroup.add(inst);
+            }
+          };
+
+          if (heroPlaneTrees.length > 0) {
+            const heroGroup = new THREE.Group();
+            heroGroup.name = 'ChengduHeroPlaneTrees';
+            mountPlaneInstances(heroGroup, heroPlaneTrees);
+            worldRoot.add(heroGroup);
+          }
+
+          for (const { chunk, planeTrees, fallbackMeshes } of planeTreeChunkBindings) {
+            mountPlaneInstances(chunk.group, planeTrees);
+            for (const fm of fallbackMeshes) {
+              chunk.group.remove(fm);
+            }
+          }
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[createChengduWorld] plane-tree.glb 加载失败，保留低模占位绿树:', err);
+      }
+    );
   }
 
   // =========================================================================
@@ -1204,6 +2310,13 @@ export function createChengduWorld(scene) {
     createMiniBus(0xf472b6, 0xfff7e8, 120 + M.viaductRing * 4, M.viaductRing, M.viaductHeight),
   ];
 
+  // 城市动态豪车/街车流（自动扫描 public/models/cars/*.glb 并按成都分道有向路网巡游）
+  const trafficManager = new TrafficCarManager(worldRoot, { getGroundHeight });
+  const trafficGroundColliders = trafficManager.getDynamicColliders();
+  for (const tc of trafficGroundColliders) {
+    colliders.push(tc);
+  }
+
   // =========================================================================
   // 11. 多层高度查询与每帧更新（Chunk 裁剪 + 跟随阴影 + 动态雾距）
   // =========================================================================
@@ -1264,12 +2377,18 @@ export function createChengduWorld(scene) {
       const spin = (bus.currentSpeed * safeDt) / 0.42;
       for (const w of bus.wheels) w.rotation.x += spin;
     }
+
+    trafficManager.update(safeDt, focusPos, { isAerial, getGroundHeight });
   }
 
   function setTimeOfDay(mode) {
     const isSunset = mode === 'sunset';
+    currentTimeOfDay = mode;
+    isTrafficLightSunset = isSunset;
     landmarksP1.setTimeOfDay(mode);
     buildingFactory.setTimeOfDay(mode);
+    bollardProps.setTimeOfDay(mode);
+    trafficManager.setTimeOfDay(mode);
     if (isSunset) {
       scene.background.setHex(0xeaa07b);
       fog.color.setHex(0xeaa07b);
@@ -1287,7 +2406,10 @@ export function createChengduWorld(scene) {
       shadowController.setSunDirection(sunDirOffset);
       sunLight.color.setHex(0xff9652); sunLight.intensity = 0.88;
       sharedMats.lampBulb.emissiveIntensity = 2.6;
+      for (const m of lotusLampGlassMats) m.emissiveIntensity = 2.4;
+      for (const m of chineseLampGlowMats) m.emissiveIntensity = 2.8;
       for (const b of buses) b.headlightMat.emissiveIntensity = 2.4;
+      for (const g of trafficLightGlowMats) g.mat.emissiveIntensity = g.baseIntensity * 1.45;
     } else {
       scene.background.setHex(0xcfe9ff);
       fog.color.setHex(0xcfe9ff);
@@ -1305,7 +2427,10 @@ export function createChengduWorld(scene) {
       shadowController.setSunDirection(sunDirOffset);
       sunLight.color.setHex(0xfff7e6); sunLight.intensity = 1.45;
       sharedMats.lampBulb.emissiveIntensity = 0.15;
+      for (const m of lotusLampGlassMats) m.emissiveIntensity = 0.25;
+      for (const m of chineseLampGlowMats) m.emissiveIntensity = 0.55;
       for (const b of buses) b.headlightMat.emissiveIntensity = 0.25;
+      for (const g of trafficLightGlowMats) g.mat.emissiveIntensity = g.baseIntensity;
     }
   }
 
@@ -1315,20 +2440,27 @@ export function createChengduWorld(scene) {
 
   const interactions = {
     fountain: { center: FOUNTAIN_POS, radius: 5.2 },
-    buses: buses.map((b) => ({
-      group: b.group,
-      baseSpeed: b.baseSpeed,
-      headlightMat: b.headlightMat,
-      getSpeed: () => b.currentSpeed,
-      setSpeed: (v) => { b.currentSpeed = v; },
-    })),
+    buses: [
+      ...buses.map((b) => ({
+        kind: 'bus',
+        group: b.group,
+        baseSpeed: b.baseSpeed,
+        headlightMat: b.headlightMat,
+        getSpeed: () => b.currentSpeed,
+        setSpeed: (v) => { b.currentSpeed = v; },
+      })),
+      ...trafficManager.getInteractiveVehicles(),
+    ],
     shops: [],
   };
 
   return {
     mapType: 'chengdu',
     colliders,
-    dynamicColliders: buses.filter((b) => b.elevationY < 1).map((b) => b.collider),
+    dynamicColliders: [
+      ...buses.filter((b) => b.elevationY < 1).map((b) => b.collider),
+      ...trafficGroundColliders,
+    ],
     ramps,
     bounds: BOUNDS,
     fishSpots: [],
@@ -1341,6 +2473,8 @@ export function createChengduWorld(scene) {
     heightSystem,
     shadowController,
     chunkManager,
+    trafficManager,
+    getTrafficStats: () => trafficManager.getStats(),
     update,
     setTimeOfDay,
   };

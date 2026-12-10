@@ -3,7 +3,7 @@ import { CHENGDU_LANDMARKS, WORLD_CONFIG } from '../config/world.config.js';
 import { ShadowController } from '../world/ShadowController.js';
 import { HeightSystem } from '../world/HeightSystem.js';
 import { ChunkManager } from '../world/ChunkManager.js';
-import { createChengduLandmarksP1, PHASE3_LANDMARK_IDS } from './ChengduLandmarksP1.js';
+import { createChengduLandmarksP1 } from './ChengduLandmarksP1.js';
 import { createChengduBuildingFactory } from '../world/ChengduBuildingFactory.js';
 import {
   CHENGDU_METRICS,
@@ -101,31 +101,6 @@ export function createChengduWorld(scene) {
     40
   );
 
-  const facadeTex = createCanvasTexture(
-    256,
-    256,
-    (ctx, w, h) => {
-      ctx.fillStyle = '#f2f4f7';
-      ctx.fillRect(0, 0, w, h);
-      // 柔和的建筑立面玻璃窗格（由 instanceColor 统一染色）
-      const cols = 4;
-      const rows = 6;
-      const padX = 10;
-      const padY = 8;
-      const cellW = w / cols;
-      const cellH = h / rows;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          ctx.fillStyle = (r + c) % 3 === 0 ? '#5c7a94' : '#6c8ba6';
-          ctx.fillRect(c * cellW + padX, r * cellH + padY, cellW - padX * 2, cellH - padY * 2);
-          ctx.fillStyle = 'rgba(255,255,255,0.22)';
-          ctx.fillRect(c * cellW + padX, r * cellH + padY, cellW - padX * 2, 5);
-        }
-      }
-    },
-    1,
-    2
-  );
 
   const plazaTex = createCanvasTexture(
     512,
@@ -355,7 +330,6 @@ export function createChengduWorld(scene) {
     plaza: new THREE.MeshStandardMaterial({ map: plazaTex, roughness: 0.80 }),
     roadWhite: new THREE.MeshStandardMaterial({ color: 0xfbf9f3, roughness: 0.72 }),
     roadGold: new THREE.MeshStandardMaterial({ color: 0xf6c453, roughness: 0.65 }),
-    building: new THREE.MeshStandardMaterial({ map: facadeTex, color: 0xffffff, roughness: 0.78, metalness: 0.08 }),
     trunk: new THREE.MeshStandardMaterial({ color: 0x7a573e, roughness: 0.92 }),
     foliage: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 }),
     darkIron: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.4 }),
@@ -812,51 +786,99 @@ export function createChengduWorld(scene) {
       const trees = [];
       const lamps = [];
 
-      // 每个 100×100 Chunk 按 22m 网格生成片区特色建筑与植被
-      for (let gx = minX + 12; gx < minX + 94; gx += 22) {
-        for (let gz = minZ + 12; gz < minZ + 94; gz += 22) {
-          const jx = gx + (rand() - 0.5) * 5;
-          const jz = gz + (rand() - 0.5) * 5;
-          if (Math.abs(jx) > 476 || Math.abs(jz) > 476) continue;
-          if (isInRiver(jx, jz, 10)) continue;
-          if (isInReservedZone(jx, jz, 6)) continue;
-          if (isOnMainRoad(jx, jz, 8)) continue;
+      // 打破呆板 22m 均匀棋盘格：按片区密度、天际线高度场与留白口袋广场生成错落街区
+      const centerDist = getChengduDistrict(minX + 50, minZ + 50);
+      const step = centerDist.id === 'west' ? 18 : centerDist.id === 'south' ? 25 : 21;
+
+      for (let gx = minX + 11; gx < minX + 95; gx += step) {
+        for (let gz = minZ + 11; gz < minZ + 95; gz += step) {
+          const jx = gx + (rand() - 0.5) * (step * 0.36);
+          const jz = gz + (rand() - 0.5) * (step * 0.36);
+          if (Math.abs(jx) > 474 || Math.abs(jz) > 474) continue;
+          if (isInRiver(jx, jz, 11)) continue;
+          if (isInReservedZone(jx, jz, 7)) continue;
+          if (isOnMainRoad(jx, jz, 9)) continue;
 
           const dist = getChengduDistrict(jx, jz);
-          const rotY = Math.floor(rand() * 4) * (Math.PI * 0.5);
+          const baseOrtho = Math.floor(rand() * 4) * (Math.PI * 0.5);
+          const microYaw = (dist.id === 'west' || dist.id === 'north') ? (rand() - 0.5) * 0.14 : 0;
+          const rotY = baseOrtho + microYaw;
+          const variant = Math.floor(rand() * 3);
+
+          // 天际线高度场：核心与金融城高耸，外围自然起伏过渡
+          const radial = Math.hypot(jx, jz);
+          const skylineBoost = Math.max(0.72, 1.25 - radial / 650);
+
           if (dist.id === 'north') {
-            // 北区熊猫基地：茂密竹海 + 竹木生态亭阁
+            // 北区熊猫基地：55% 大留白给茂密竹海 + 架空驿站/八角亭/错层小院
             if (rand() < 0.24) {
-              buildings.push({ x: jx, z: jz, w: 9 + rand() * 3.5, d: 8.5 + rand() * 3.5, h: 4.8 + rand() * 3.8, distId: dist.id, rotY });
+              buildings.push({ x: jx, z: jz, w: 9.5 + rand() * 3.5, d: 8.8 + rand() * 3.5, h: 4.8 + rand() * 3.6, distId: dist.id, rotY, variant });
             } else {
               trees.push({ x: jx, z: jz, scale: 1.1 + rand() * 0.7, tint: 0x3da864 });
               trees.push({ x: jx + 4.5, z: jz - 3.5, scale: 0.9 + rand() * 0.6, tint: 0x52c478 });
             }
           } else if (dist.id === 'west') {
-            // 西区宽窄巷子/锦里：川西青瓦坡顶院落 + 金黄银杏
+            // 西区宽窄巷子/锦里：18m 细密街区 + 16% 口袋院坝留白
             if (rand() < 0.72) {
-              buildings.push({ x: jx, z: jz, w: 10 + rand() * 4.5, d: 9.5 + rand() * 4.5, h: 5.8 + rand() * 4.6, distId: dist.id, rotY });
+              const isCourtyard = variant === 1;
+              buildings.push({
+                x: jx,
+                z: jz,
+                w: (isCourtyard ? 11.5 : 8.5) + rand() * 3.5,
+                d: (isCourtyard ? 10.5 : 8.0) + rand() * 3.5,
+                h: 5.5 + rand() * 4.5,
+                distId: dist.id,
+                rotY,
+                variant,
+              });
             } else {
               trees.push({ x: jx, z: jz, scale: 1.0 + rand() * 0.4, tint: 0xf0bc42 });
             }
           } else if (dist.id === 'south') {
-            // 南区金融城：退台摩天写字楼群
-            if (rand() < 0.78) {
-              buildings.push({ x: jx, z: jz, w: 11 + rand() * 4.5, d: 11 + rand() * 4.5, h: 20 + rand() * 32, distId: dist.id, rotY });
+            // 南区金融城：25m 大地块 + 25% 开放广场 + 八角/退台/椭圆摩天楼群
+            if (rand() < 0.75) {
+              buildings.push({
+                x: jx,
+                z: jz,
+                w: 12 + rand() * 5.0,
+                d: 11.5 + rand() * 5.0,
+                h: (22 + rand() * 36) * skylineBoost,
+                distId: dist.id,
+                rotY,
+                variant,
+              });
             } else {
               trees.push({ x: jx, z: jz, scale: 1.0 + rand() * 0.35, tint: 0xf4c44e });
             }
           } else if (dist.id === 'east') {
-            // 东区猛追湾/东郊记忆：红砖锯齿工业厂房与文创楼
-            if (rand() < 0.74) {
-              buildings.push({ x: jx, z: jz, w: 10 + rand() * 4.5, d: 10 + rand() * 4.5, h: 9.5 + rand() * 14, distId: dist.id, rotY });
+            // 东区猛追湾/东郊记忆：锯齿厂房 / 红砖烟囱 / 集装箱错拼 Loft
+            if (rand() < 0.72) {
+              buildings.push({
+                x: jx,
+                z: jz,
+                w: 10.5 + rand() * 4.5,
+                d: 9.5 + rand() * 4.5,
+                h: 9.5 + rand() * 14,
+                distId: dist.id,
+                rotY,
+                variant,
+              });
             } else {
               trees.push({ x: jx, z: jz, scale: 1.0 + rand() * 0.4, tint: 0x6ec06b });
             }
           } else {
-            // 中区春熙路：带裙楼与屋顶采光顶的暖色商厦
-            if (rand() < 0.74) {
-              buildings.push({ x: jx, z: jz, w: 10 + rand() * 4.5, d: 10 + rand() * 4.5, h: 13 + rand() * 18, distId: dist.id, rotY });
+            // 中区春熙路：退台商厦 / 骑楼连廊 / L 型转角百货
+            if (rand() < 0.76) {
+              buildings.push({
+                x: jx,
+                z: jz,
+                w: 10.5 + rand() * 4.5,
+                d: 10 + rand() * 4.5,
+                h: (14 + rand() * 20) * skylineBoost,
+                distId: dist.id,
+                rotY,
+                variant,
+              });
             } else {
               trees.push({ x: jx, z: jz, scale: 1.0 + rand() * 0.35, tint: 0xf5c84c });
             }
@@ -890,9 +912,9 @@ export function createChengduWorld(scene) {
         }
       }
 
-      // 1) 本 Chunk 精细建筑原型合批（裙楼 + 高清立面 + 片区屋顶/退台）+ 街区石材人行道底板
+      // 1) 本 Chunk 15种精细建筑原型 + 近景细节套件（雨棚/店招/灯笼/屋顶设备）+ 街区石材人行道底板
       if (buildings.length > 0) {
-        buildingFactory.populateChunkBuildings(chunk.group, buildings, colliders);
+        buildingFactory.populateChunkBuildings(chunk.group, chunk.detailGroup, buildings, colliders);
 
         const urbanPads = buildings.filter((b) => b.distId !== 'north');
         if (urbanPads.length > 0) {
@@ -981,45 +1003,25 @@ export function createChengduWorld(scene) {
 
   const p1SignHeights = {
     ifs_panda: 31,
+    taikooli: 18,
     twin_towers: 93,
     jiaozi_ring: 19,
     anshun_bridge: 21,
     panda_tower_339: 105,
+    global_center: 33,
+    kuanzhai_jinli: 20,
+    panda_base: 47,
+    eastern_suburb: 35,
   };
 
-  function buildLandmarkGreybox(lm) {
+  function buildLandmarkSign(lm) {
     const g = new THREE.Group();
     const posX = lm.id === 'anshun_bridge' ? getRiverCenterX(lm.z) : lm.x;
     g.position.set(posX, 0, lm.z);
     landmarkRoot.add(g);
 
     const accentHex = landmarkAccentByPriority[lm.priority] || '#38bdf8';
-    let signY = p1SignHeights[lm.id] ?? 26;
-
-    // 仅对尚未精雕的剩余地标（阶段四）保留灰盒体块
-    if (!PHASE3_LANDMARK_IDS.has(lm.id)) {
-      const padMat = new THREE.MeshStandardMaterial({ color: 0xe9e1d2, roughness: 0.8 });
-      const massMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.55, metalness: 0.18 });
-
-      if (lm.id === 'global_center') {
-        const hall = new THREE.Mesh(new THREE.BoxGeometry(92, 30, 58), new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.35, metalness: 0.3 }));
-        hall.position.y = 15;
-        hall.castShadow = true;
-        g.add(hall);
-        colliders.push({ x: lm.x, z: lm.z, radius: 36, height: 30, standable: false });
-        signY = 38;
-      } else {
-        const pad = new THREE.Mesh(new THREE.CylinderGeometry(18, 19, 0.16, 24), padMat);
-        pad.position.y = 0.08;
-        pad.receiveShadow = true;
-        const body = new THREE.Mesh(new THREE.BoxGeometry(18, 11, 16), massMat);
-        body.position.y = 5.5;
-        body.castShadow = true;
-        g.add(pad, body);
-        colliders.push({ x: lm.x, z: lm.z, radius: 11, height: 11, standable: false });
-        signY = 18;
-      }
-    }
+    const signY = p1SignHeights[lm.id] ?? 26;
 
     // 高空与地面均清晰可读的中文地标悬浮灯牌
     const signTex = createLandmarkSignTexture(lm.name, lm.district, accentHex);
@@ -1030,7 +1032,7 @@ export function createChengduWorld(scene) {
   }
 
   for (const lm of CHENGDU_LANDMARKS) {
-    buildLandmarkGreybox(lm);
+    buildLandmarkSign(lm);
   }
 
   // =========================================================================

@@ -3,9 +3,13 @@
  * 将 1000×1000m 成都大世界划分为 100 个 100×100m 区块：
  * - 地面模式：仅显示玩家周围 320m 内的区块，大幅压低 Draw Calls
  * - 空中模式（鲸鱼飞机高度 ≥ 30m）：平滑扩大至 720m 视野半径，完整俯瞰全城
+ * - 近景细节层（detailGroup）：仅在 165m 内显示雨棚/店招/灯笼/屋顶杂物，远景自动剔除
  */
 export class ChunkManager {
-  constructor(parentGroup, { worldSize = 1000, chunkSize = 100, groundRadius = 320, aerialRadius = 720 } = {}) {
+  constructor(
+    parentGroup,
+    { worldSize = 1000, chunkSize = 100, groundRadius = 320, aerialRadius = 720, detailRadius = 165 } = {}
+  ) {
     this.parentGroup = parentGroup;
     this.worldSize = worldSize;
     this.halfSize = worldSize * 0.5;
@@ -13,6 +17,7 @@ export class ChunkManager {
     this.gridCount = Math.round(worldSize / chunkSize);
     this.groundRadius = groundRadius;
     this.aerialRadius = aerialRadius;
+    this.detailRadius = detailRadius;
 
     this.chunks = [];
     this.activeCount = 0;
@@ -21,10 +26,15 @@ export class ChunkManager {
     this._lastUpdateZ = Infinity;
     this._lastAerial = null;
 
+    const GroupCtor = parentGroup.constructor;
     for (let cx = 0; cx < this.gridCount; cx++) {
       for (let cz = 0; cz < this.gridCount; cz++) {
-        const group = new parentGroup.constructor();
+        const group = new GroupCtor();
         group.name = `Chunk_${cx}_${cz}`;
+        const detailGroup = new GroupCtor();
+        detailGroup.name = `ChunkDetail_${cx}_${cz}`;
+        group.add(detailGroup);
+
         const centerX = -this.halfSize + (cx + 0.5) * this.chunkSize;
         const centerZ = -this.halfSize + (cz + 0.5) * this.chunkSize;
         this.parentGroup.add(group);
@@ -34,6 +44,7 @@ export class ChunkManager {
           centerX,
           centerZ,
           group,
+          detailGroup,
           hasContent: false,
         });
       }
@@ -68,6 +79,7 @@ export class ChunkManager {
 
     const radius = isAerial ? this.aerialRadius : this.groundRadius;
     const r2 = radius * radius;
+    const detailR2 = (isAerial ? 210 : this.detailRadius) ** 2;
     let visibleCount = 0;
 
     for (let i = 0; i < this.chunks.length; i++) {
@@ -78,9 +90,13 @@ export class ChunkManager {
       }
       const dx = ch.centerX - focusPos.x;
       const dz = ch.centerZ - focusPos.z;
-      const show = dx * dx + dz * dz <= r2;
+      const d2 = dx * dx + dz * dz;
+      const show = d2 <= r2;
       ch.group.visible = show;
-      if (show) visibleCount += 1;
+      if (show) {
+        ch.detailGroup.visible = d2 <= detailR2;
+        visibleCount += 1;
+      }
     }
     this.activeCount = visibleCount;
   }

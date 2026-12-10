@@ -318,6 +318,7 @@ function dismountCurrentVehicle(silent = false) {
 
   mountedKey = null;
   activeShowroomDisplay = null;
+  if (controller) controller.resetGait();
 
   let rentalSummary = null;
   if (wasShared) {
@@ -1035,6 +1036,7 @@ function animate() {
   let speedRatio = 0;
   let steerAngle = 0;
   let actorJumping = false;
+  let walkGaitSync = null;
 
   if (catModelRef && controller) {
     // 共享单车实时计费
@@ -1203,7 +1205,9 @@ function animate() {
       const st = controller.getState();
       currentSpeed = st.speed;
       speedRatio = THREE.MathUtils.clamp(currentSpeed / 8.6, 0, 1);
+      steerAngle = THREE.MathUtils.clamp((st.turnRate || 0) * 0.14, -0.75, 0.75);
       actorJumping = Boolean(st.isJumping);
+      walkGaitSync = st.gaitSync || null;
 
       if (st.isJumping && !wasCatJumping) {
         sfx.playJump();
@@ -1300,7 +1304,10 @@ function animate() {
         speedRatio,
         steerAngle,
         isMounted: Boolean(currentActiveV),
-        isJumping: actorJumping
+        isJumping: actorJumping,
+        camera,
+        isNight: timeOfDay === 'sunset',
+        gaitSync: currentActiveV ? null : walkGaitSync
       });
     }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CatQuadrupedGait } from '../systems/CatQuadrupedGait.js';
 
 function normalizeAngle(angle) {
   let a = angle;
@@ -29,23 +30,23 @@ export class CatController {
     this.isSprinting = false;
     this.isColliding = false;
     this.currentSpeed = 0;
+    this.turnRate = 0;
     this.animTime = 0;
     this.gaitPhase = 0;
     this.landingSquash = 0;
 
-    // 绑定统一 13 骨 CatSkeleton 节点（含双关节四肢 + 4 节波浪尾骨）
+    // 接入 15 骨程序化 2-Bone 脚掌 IK 猫步系统（Walk/Trot/Gallop 连续混合 + 防滑步锁脚 + 躯干头尾韵律）
+    this.quadrupedGait = new CatQuadrupedGait(catModel, {
+      getGroundHeight: this.getGroundHeight,
+      walkSpeed: this.walkSpeed,
+      sprintSpeed: this.sprintSpeed
+    });
+
+    // 保留旧版单节四肢兼容引用
     this.parts = {};
     this.basePose = {};
-    const names = [
-      'TorsoGroup',
-      'HeadGroup',
-      'FrontUpperL', 'FrontUpperR', 'HindUpperL', 'HindUpperR',
-      'FrontLowerL', 'FrontLowerR', 'HindLowerL', 'HindLowerR',
-      'TailBone0', 'TailBone1', 'TailBone2', 'TailBone3',
-      // 兼容旧版单节节点名
-      'FrontLegL', 'FrontLegR', 'HindLegL', 'HindLegR', 'TailPivot'
-    ];
-    names.forEach((name) => {
+    const legacyNames = ['FrontLegL', 'FrontLegR', 'HindLegL', 'HindLegR', 'TorsoGroup', 'HeadGroup'];
+    legacyNames.forEach((name) => {
       const node = this.catModel.getObjectByName(name);
       if (node) {
         this.parts[name] = node;
@@ -57,11 +58,7 @@ export class CatController {
       }
     });
 
-    this.tailBones = ['TailBone0', 'TailBone1', 'TailBone2', 'TailBone3']
-      .map((n) => ({ name: n, node: this.parts[n], base: this.basePose[n] }))
-      .filter((item) => Boolean(item.node));
-
-    this.hasDualJointLegs = Boolean(this.parts.FrontUpperL && this.parts.FrontLowerL);
+    this.hasDualJointLegs = this.quadrupedGait.hasDualJointLegs;
 
     this._onKeyDown = (e) => {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
@@ -169,12 +166,14 @@ export class CatController {
     this.currentSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     this.isMoving = this.currentSpeed > 0.12;
 
+    const prevYaw = this.catModel.rotation.y;
     if (this.isMoving) {
       const targetYaw = Math.atan2(this.velocity.x, this.velocity.z);
-      const diff = normalizeAngle(targetYaw - this.catModel.rotation.y);
+      const diff = normalizeAngle(targetYaw - prevYaw);
       const turnLerp = 1 - Math.exp(-this.turnSpeed * delta);
-      this.catModel.rotation.y = normalizeAngle(this.catModel.rotation.y + diff * turnLerp);
+      this.catModel.rotation.y = normalizeAngle(prevYaw + diff * turnLerp);
     }
+    this.turnRate = delta > 1e-4 ? normalizeAngle(this.catModel.rotation.y - prevYaw) / delta : 0;
 
     // 3. 垂直重力与平滑上下台阶（人行道/展厅地板自动贴合，不穿模也不误触跳跃）
     if (this.isJumping || this.catModel.position.y > groundHeight + 0.24) {
@@ -203,108 +202,46 @@ export class CatController {
   }
 
   _updateAnimation(delta) {
+    if (this.hasDualJointLegs && this.quadrupedGait) {
+      this.quadrupedGait.update(delta, {
+        speed: this.currentSpeed,
+        isMoving: this.isMoving,
+        isJumping: this.isJumping,
+        verticalVelocity: this.verticalVelocity,
+        jumpVelocity: this.jumpVelocity,
+        landingSquash: this.landingSquash,
+        turnRate: this.turnRate,
+        velocity: this.velocity
+      });
+      this.gaitPhase = this.quadrupedGait.gaitPhase * Math.PI * 2;
+      return;
+    }
+
+    // 兼容旧版单节四肢
     const speedRatio = THREE.MathUtils.clamp(this.currentSpeed / this.sprintSpeed, 0, 1);
     const gaitFreq = 6.5 + speedRatio * 7.5;
     if (this.isMoving && !this.isJumping) {
       this.gaitPhase += delta * gaitFreq;
     }
-
     const upperAmp = this.isMoving ? (0.30 + speedRatio * 0.36) : 0;
-    const lowerBend = this.isMoving ? (0.38 + speedRatio * 0.34) : 0;
+    const swingA = Math.sin(this.gaitPhase) * upperAmp;
+    const swingB = Math.sin(this.gaitPhase + Math.PI) * upperAmp;
+    const applyLegacy = (name, ang) => {
+      const node = this.parts[name];
+      if (!node) return;
+      const base = this.basePose[name];
+      const target = base.rot.x + (this.isJumping ? (name.startsWith('Front') ? -0.45 : 0.45) : ang);
+      node.rotation.x = THREE.MathUtils.lerp(node.rotation.x, target, 0.28);
+    };
+    applyLegacy('FrontLegL', swingA);
+    applyLegacy('HindLegR', swingA);
+    applyLegacy('FrontLegR', swingB);
+    applyLegacy('HindLegL', swingB);
+  }
 
-    if (this.hasDualJointLegs) {
-      // 双关节自然猫步：小跑对角相位 (FL:0, HR:0.2π, FR:π, HL:1.2π)
-      const legConfigs = [
-        { upper: 'FrontUpperL', lower: 'FrontLowerL', phase: 0.0, isFront: true },
-        { upper: 'HindUpperR', lower: 'HindLowerR', phase: 0.2 * Math.PI, isFront: false },
-        { upper: 'FrontUpperR', lower: 'FrontLowerR', phase: Math.PI, isFront: true },
-        { upper: 'HindUpperL', lower: 'HindLowerL', phase: 1.2 * Math.PI, isFront: false }
-      ];
-
-      legConfigs.forEach(({ upper, lower, phase, isFront }) => {
-        const uNode = this.parts[upper];
-        const lNode = this.parts[lower];
-        const uBase = this.basePose[upper];
-        const lBase = this.basePose[lower];
-        if (!uNode || !lNode) return;
-
-        let targetU = uBase.rot.x;
-        let targetL = lBase.rot.x;
-
-        if (this.isJumping) {
-          // 跳跃：前腿上抬微屈收爪，后腿随 vy 蓄力屈伸
-          const vyNorm = THREE.MathUtils.clamp(this.verticalVelocity / this.jumpVelocity, -1, 1);
-          if (isFront) {
-            targetU += -0.45 - 0.12 * vyNorm;
-            targetL += 0.58;
-          } else {
-            targetU += 0.42 - 0.22 * vyNorm;
-            targetL += -0.35 + 0.20 * vyNorm;
-          }
-        } else if (this.isMoving) {
-          const p = this.gaitPhase + phase;
-          // 摆动期上骨前摆、下骨滞后柔和屈曲避地；支撑期平滑伸展推进
-          const swingU = -Math.sin(p) * upperAmp;
-          const liftFold = Math.max(0, Math.sin(p - 0.35 * Math.PI)) * lowerBend;
-          targetU += swingU;
-          targetL += isFront ? liftFold : -liftFold * 0.85;
-        }
-
-        uNode.rotation.x = THREE.MathUtils.lerp(uNode.rotation.x, targetU, 0.30);
-        lNode.rotation.x = THREE.MathUtils.lerp(lNode.rotation.x, targetL, 0.32);
-      });
-    } else {
-      // 兼容旧版单节四肢
-      const swingA = Math.sin(this.gaitPhase) * upperAmp;
-      const swingB = Math.sin(this.gaitPhase + Math.PI) * upperAmp;
-      const applyLegacy = (name, ang) => {
-        const node = this.parts[name];
-        if (!node) return;
-        const base = this.basePose[name];
-        const target = base.rot.x + (this.isJumping ? (name.startsWith('Front') ? -0.45 : 0.45) : ang);
-        node.rotation.x = THREE.MathUtils.lerp(node.rotation.x, target, 0.28);
-      };
-      applyLegacy('FrontLegL', swingA);
-      applyLegacy('HindLegR', swingA);
-      applyLegacy('FrontLegR', swingB);
-      applyLegacy('HindLegL', swingB);
-    }
-
-    if (this.parts.TorsoGroup) {
-      const base = this.basePose.TorsoGroup;
-      const walkBob = this.isMoving && !this.isJumping ? Math.abs(Math.sin(this.gaitPhase)) * (0.036 + speedRatio * 0.032) : 0;
-      const idleBreath = Math.sin(this.animTime * 2.4) * 0.009;
-      this.parts.TorsoGroup.position.y = base.pos.y + walkBob + idleBreath - this.landingSquash * 0.05;
-      const squashY = 1 - this.landingSquash * 0.08;
-      const squashXZ = 1 + this.landingSquash * 0.045;
-      this.parts.TorsoGroup.scale.set(
-        base.scale.x * squashXZ,
-        base.scale.y * squashY,
-        base.scale.z * squashXZ
-      );
-    }
-
-    if (this.parts.HeadGroup) {
-      const base = this.basePose.HeadGroup;
-      this.parts.HeadGroup.rotation.z = base.rot.z + Math.sin(this.animTime * 1.6) * 0.036;
-      this.parts.HeadGroup.rotation.x = base.rot.x + (this.isJumping ? -0.14 : 0);
-    }
-
-    // 4 节尾骨相位延迟行进波甩尾
-    if (this.tailBones.length > 0) {
-      const w = this.isMoving ? (4.6 + speedRatio * 4.2) : 2.8;
-      const phi = 0.72;
-      const ampScale = this.isMoving ? (1.0 + speedRatio * 0.55) : 0.72;
-      const baseAmps = [0.07, 0.14, 0.22, 0.30];
-      const baseLifts = [0.02, 0.04, 0.06, 0.08];
-
-      this.tailBones.forEach((tb, i) => {
-        const amp = (baseAmps[i] ?? 0.2) * ampScale;
-        const phase = w * this.animTime - i * phi;
-        const jumpLift = this.isJumping ? 0.10 : 0;
-        tb.node.rotation.y = tb.base.rot.y + amp * Math.sin(phase);
-        tb.node.rotation.x = tb.base.rot.x + (baseLifts[i] ?? 0.05) + jumpLift + 0.25 * amp * Math.cos(phase);
-      });
+  resetGait() {
+    if (this.quadrupedGait) {
+      this.quadrupedGait.resetFootAnchors();
     }
   }
 
@@ -317,9 +254,11 @@ export class CatController {
       x: this.catModel.position.x,
       z: this.catModel.position.z,
       speed: this.currentSpeed,
+      turnRate: this.turnRate,
       isMoving: this.isMoving,
       isSprinting: this.isSprinting,
-      isJumping: this.isJumping
+      isJumping: this.isJumping,
+      gaitSync: this.quadrupedGait ? this.quadrupedGait.getSyncState() : null
     };
   }
 
@@ -329,10 +268,12 @@ export class CatController {
     this.catModel.rotation.set(0, 0, 0);
     this.velocity.set(0, 0, 0);
     this.verticalVelocity = 0;
+    this.turnRate = 0;
     this.isJumping = false;
     this.isMoving = false;
     this.isSprinting = false;
     this.currentSpeed = 0;
+    this.resetGait();
   }
 
   dispose() {

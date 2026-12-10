@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isPointInRamp, isFacingRamp, resolveVehicleCollisions } from './vehiclePhysics.js';
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const DEFAULT_POSITION = new THREE.Vector3(-3.5, 0, -2.5);
@@ -167,14 +168,6 @@ function captureRestTransform(node) {
   };
 }
 
-function isPointInRamp(x, z, ramp) {
-  if (!ramp) return false;
-  const rx = ramp.x ?? ramp.position?.x ?? 0;
-  const rz = ramp.z ?? ramp.position?.z ?? 0;
-  const radius = ramp.radius ?? ramp.r ?? 1.65;
-  return Math.hypot(x - rx, z - rz) <= radius;
-}
-
 /**
  * 黑色台铃（TAILG）电动踏板车 + 14 骨猫 IK 骑行系统
  */
@@ -186,6 +179,8 @@ export class TailgScooter {
     this.bikeRadius = 0.65;
     this.maxNormalSpeed = 15.5;
     this.maxSprintSpeed = 21.0;
+    this.accelNormal = 16.5;
+    this.accelBoost = 22.0;
     this.maxReverseSpeed = -5.0;
     this.jumpVelocity = 8.4;
     this.gravity = 22.0;
@@ -243,6 +238,11 @@ export class TailgScooter {
     this._hornPulse = 0;
     this._bumpCooldown = 0;
     this._rampCooldown = 0;
+    this._throttle = 0;
+    this._wasBoosting = false;
+    this._suspY = 0;
+    this._suspVel = 0;
+    this._squashY = 1;
     this._spaceWasDown = false;
     this._smoothTorsoPitch = 0;
     this._smoothTorsoRoll = 0;
@@ -932,6 +932,7 @@ export class TailgScooter {
     this._animTime += safeDt;
     if (this._joyTimer > 0) this._joyTimer = Math.max(0, this._joyTimer - safeDt);
     if (this._hornPulse > 0) this._hornPulse = Math.max(0, this._hornPulse - safeDt);
+    this._updateHeadlightFlash();
 
     if (!this.isMounted) {
       this._parkTime += safeDt;
@@ -966,13 +967,27 @@ export class TailgScooter {
         z: this.group.position.z,
         speed: 0,
         speedRatio: 0,
+        throttle: 0,
         isMounted: false,
-        isDrifting: false,
-        isJumping: false,
+        isAccelerating: false,
         isBraking: false,
+        isDrifting: false,
+        isBoosting: false,
+        justBoosted: false,
+        isJumping: false,
+        isFlying: false,
+        altitude: 0,
+        vy: 0,
+        thrustRatio: 0,
+        justJumped: false,
         rampJumped: false,
+        tookOff: false,
         bumped: false,
+        impactSpeed: 0,
+        impactNormal: null,
         justLanded: false,
+        impactVy: 0,
+        steerAngle: this.steerAngle,
       };
     }
 
@@ -990,12 +1005,18 @@ export class TailgScooter {
     const turnInput = (leftDown ? 1 : 0) - (rightDown ? 1 : 0);
     const maxForward = shiftDown ? this.maxSprintSpeed : this.maxNormalSpeed;
     const isAccelerating = forwardDown && !brakeDown;
-    const isBraking = brakeDown && !forwardDown && (this.speed > 0.15 || this.speed >= -0.05);
+    const isBraking = brakeDown && !forwardDown && this.speed > 0.3;
     this.isBraking = isBraking;
+    const targetThrottle = isAccelerating ? (shiftDown ? 1.0 : 0.78) : 0;
+    this._throttle = lerp(this._throttle, targetThrottle, dampFactor(10, safeDt));
+
+    const isBoosting = Boolean(isAccelerating && shiftDown && !this.isJumping);
+    const justBoosted = isBoosting && !this._wasBoosting;
+    this._wasBoosting = isBoosting;
 
     if (isAccelerating) {
       // 电动电机瞬时扭矩：起步更快更丝滑
-      const accel = shiftDown ? 22.0 : 16.5;
+      const accel = shiftDown ? this.accelBoost : this.accelNormal;
       this.speed = Math.min(maxForward, this.speed + accel * safeDt);
     } else if (brakeDown && !forwardDown) {
       if (this.speed > 0.25) {
@@ -1031,75 +1052,71 @@ export class TailgScooter {
       this.group.rotation.y += yawRate * safeDt;
     }
 
-    const targetRoll = -turnInput * (this.isDrifting ? 0.36 : 0.25) * clamp(absSpeed / 6.0, 0, 1);
+    const targetRoll =
+      -turnInput * (this.isDrifting ? 0.36 : 0.25) * clamp(absSpeed / 6.0, 0, 1) * (this.speed >= 0 ? 1 : -0.4);
     this.roll = lerp(this.roll, targetRoll, dampFactor(10, safeDt));
     this.bodyGroup.rotation.z = this.roll;
 
+    let justJumped = false;
     if (spaceDown && !this._spaceWasDown && !this.isJumping) {
       this.vy = this.jumpVelocity;
       this.isJumping = true;
+      justJumped = true;
+      this._suspVel += 2.2;
+      this._squashY = 1.08;
     }
     this._spaceWasDown = spaceDown;
 
     const yaw = this.group.rotation.y;
     const forwardX = Math.sin(yaw);
     const forwardZ = Math.cos(yaw);
-    let vx = forwardX * this.speed;
-    let vz = forwardZ * this.speed;
-    let nextX = this.group.position.x + vx * safeDt;
-    let nextZ = this.group.position.z + vz * safeDt;
+    const vx = forwardX * this.speed;
+    const vz = forwardZ * this.speed;
 
-    let bumped = false;
-    let supportY = 0;
-
-    if (Array.isArray(colliders)) {
-      for (let i = 0; i < colliders.length; i++) {
-        const c = colliders[i];
-        if (!c) continue;
-        const cx = c.x ?? c.position?.x ?? 0;
-        const cz = c.z ?? c.position?.z ?? 0;
-        const cr = c.radius ?? c.r ?? 0.6;
-        const isStandable = Boolean(c.standable);
-        const topY = c.height ?? 0.75;
-
-        const dx = nextX - cx;
-        const dz = nextZ - cz;
-        const dist = Math.hypot(dx, dz);
-        const minDist = this.bikeRadius + cr;
-
-        if (dist < minDist) {
-          if (isStandable && this.group.position.y >= topY - 0.22) {
-            supportY = Math.max(supportY, topY);
-            continue;
-          }
-          const nx = dist > 1e-5 ? dx / dist : forwardX;
-          const nz = dist > 1e-5 ? dz / dist : forwardZ;
-          nextX = cx + nx * minDist;
-          nextZ = cz + nz * minDist;
-
-          const inwardDot = vx * nx + vz * nz;
-          if (inwardDot < 0) {
-            vx -= inwardDot * nx;
-            vz -= inwardDot * nz;
-            this.speed = (vx * forwardX + vz * forwardZ) * 0.88;
-            if (Math.abs(inwardDot) > 1.2 && this._bumpCooldown <= 0) {
-              bumped = true;
-              this._bumpCooldown = 0.25;
-            }
-          }
-        }
-      }
-    }
+    const colRes = resolveVehicleCollisions({
+      nextX: this.group.position.x + vx * safeDt,
+      nextZ: this.group.position.z + vz * safeDt,
+      vx,
+      vz,
+      speed: this.speed,
+      forwardX,
+      forwardZ,
+      vehicleRadius: this.bikeRadius,
+      vehicleY: this.group.position.y,
+      colliders,
+      defaultHeight: 0.75,
+    });
+    let nextX = colRes.nextX;
+    let nextZ = colRes.nextZ;
+    this.speed = colRes.speed;
+    let supportY = colRes.supportY;
+    let maxImpactSpeed = colRes.maxImpactSpeed;
+    let impactNormal = colRes.impactNormal;
 
     const limit = typeof bounds === 'number' ? bounds : this._lastBounds;
-    if (nextX < -limit || nextX > limit || nextZ < -limit || nextZ > limit) {
-      nextX = clamp(nextX, -limit, limit);
-      nextZ = clamp(nextZ, -limit, limit);
-      if (Math.abs(this.speed) > 2.2 && this._bumpCooldown <= 0) {
-        bumped = true;
-        this._bumpCooldown = 0.25;
+    let hitBound = false;
+    let bnx = 0;
+    let bnz = 0;
+    if (nextX < -limit) { nextX = -limit; hitBound = true; bnx = 1; }
+    else if (nextX > limit) { nextX = limit; hitBound = true; bnx = -1; }
+    if (nextZ < -limit) { nextZ = -limit; hitBound = true; bnz = 1; }
+    else if (nextZ > limit) { nextZ = limit; hitBound = true; bnz = -1; }
+
+    if (hitBound) {
+      const boundImpact = Math.abs(this.speed);
+      if (boundImpact > 2.2 && boundImpact > maxImpactSpeed) {
+        maxImpactSpeed = boundImpact;
+        const len = Math.hypot(bnx, bnz) || 1;
+        impactNormal = { x: bnx / len, z: bnz / len };
       }
       this.speed *= 0.45;
+    }
+
+    let bumped = false;
+    if (maxImpactSpeed > 1.2 && this._bumpCooldown <= 0) {
+      bumped = true;
+      this._bumpCooldown = 0.25;
+      this._suspVel += 1.4 * clamp(maxImpactSpeed / 12, 0.25, 1.0);
     }
 
     this.group.position.x = nextX;
@@ -1110,12 +1127,14 @@ export class TailgScooter {
     let rampJumped = false;
     if (Array.isArray(ramps) && !this.isJumping && this._rampCooldown <= 0 && this.speed > 4.5) {
       for (const ramp of ramps) {
-        if (isPointInRamp(nextX, nextZ, ramp)) {
+        if (isFacingRamp(forwardX, forwardZ, this.speed, ramp) && isPointInRamp(nextX, nextZ, ramp)) {
           const defaultVy = clamp(10.0 + (this.speed - 4.5) * 0.25, 10.0, 12.8);
           this.vy = typeof ramp.boostY === 'number' ? Math.max(ramp.boostY, defaultVy) : defaultVy;
           this.isJumping = true;
           this._rampCooldown = 0.65;
           this._joyTimer = Math.max(this._joyTimer, 0.75);
+          this._suspVel += 2.6;
+          this._squashY = 1.09;
           rampJumped = true;
           break;
         }
@@ -1123,11 +1142,17 @@ export class TailgScooter {
     }
 
     let justLanded = false;
+    let impactVy = 0;
     if (this.isJumping || this.group.position.y > supportY + 0.26) {
       this.vy -= this.gravity * safeDt;
       let nextY = this.group.position.y + this.vy * safeDt;
       if (nextY <= supportY) {
-        if (this.isJumping || this.vy < -1.8) justLanded = true;
+        if (this.isJumping || this.vy < -1.8) {
+          justLanded = true;
+          impactVy = Math.abs(this.vy);
+          this._suspVel -= 1.6 + Math.min(3.6, impactVy * 0.34);
+          this._squashY = 0.90;
+        }
         nextY = supportY;
         this.vy = 0;
         this.isJumping = false;
@@ -1141,12 +1166,19 @@ export class TailgScooter {
       this.isJumping = false;
     }
 
+    this._suspVel += (-this._suspY * 54 - this._suspVel * 9.5) * safeDt;
+    this._suspY = clamp(this._suspY + this._suspVel * safeDt, -0.08, 0.12);
+    this._squashY = lerp(this._squashY, 1.0, dampFactor(14, safeDt));
+    const xzScale = 1 / Math.sqrt(Math.max(0.85, this._squashY));
+    this.bodyGroup.position.y = this._suspY;
+    this.bodyGroup.scale.set(xzScale, this._squashY, xzScale);
+
     const targetPitch = this.isJumping
       ? clamp(-this.vy * 0.03, -0.24, 0.24)
       : isAccelerating
         ? -0.025
-        : isBraking && this.speed > 1.2
-          ? 0.045
+        : isBraking && this.speed > 1.0
+          ? 0.095 * clamp(speedRatio * 1.4, 0.3, 1.0)
           : 0;
     this.pitch = lerp(this.pitch, targetPitch, dampFactor(12, safeDt));
     this.bodyGroup.rotation.x = this.pitch;
@@ -1162,16 +1194,50 @@ export class TailgScooter {
     return {
       x: this.group.position.x,
       z: this.group.position.z,
-      speed: Math.abs(this.speed),
+      speed: this.speed,
       speedRatio,
+      throttle: this._throttle,
       isMounted: true,
-      isDrifting: this.isDrifting,
-      isJumping: this.isJumping,
+      isAccelerating,
       isBraking,
+      isDrifting: this.isDrifting,
+      isBoosting,
+      justBoosted,
+      isJumping: this.isJumping,
+      isFlying: false,
+      altitude: Math.max(0, this.group.position.y - supportY),
+      vy: this.vy,
+      thrustRatio: 0,
+      justJumped,
       rampJumped,
+      tookOff: false,
       bumped,
+      impactSpeed: bumped ? maxImpactSpeed : 0,
+      impactNormal: bumped ? impactNormal : null,
       justLanded,
+      impactVy,
+      steerAngle: this.steerAngle,
     };
+  }
+
+  getWheelAnchors() {
+    this.group.updateMatrixWorld(true);
+    const v = new THREE.Vector3(0, 0.05, SCOOTER_RIG_CONFIG.rearAxleZ);
+    return [this.group.localToWorld(v)];
+  }
+
+  _updateHeadlightFlash() {
+    const m = this._materials;
+    if (!m?.headlightLens) return;
+    const hornFlash = this._hornPulse > 0 && Math.floor(this._hornPulse * 18) % 2 === 0;
+    m.headlightLens.emissiveIntensity = hornFlash ? 4.2 : (this.isNightMode ? 2.8 : 0.55);
+    if (this.headlightBeam && m.headlightBeam) {
+      this.headlightBeam.visible = this.isNightMode || hornFlash;
+      m.headlightBeam.opacity = hornFlash ? 0.34 : (this.isNightMode ? 0.22 : 0.0);
+    }
+    if (this.headlightSpot) {
+      this.headlightSpot.intensity = hornFlash ? 5.6 : (this.isNightMode ? 4.2 : 0.0);
+    }
   }
 
   _updateTailLightMaterial() {

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { resolveVehicleCollisions } from './vehiclePhysics.js';
 
 const WHALE_PLANE_GLB_URL = '/models/whale-plane.glb';
 let _whaleTemplatePromise = null;
@@ -217,6 +218,10 @@ export class WhalePlane {
     this._y = position?.y ?? 0;
     this._altitude = 0;
     this._isFlying = false;
+    this._wasAirborne = false;
+    this._bumpCooldown = 0;
+    this._throttle = 0;
+    this._wasBoosting = false;
     this._nightMode = false;
     this._hornTimer = 0;
     this._joyTimer = 0;
@@ -1058,6 +1063,11 @@ export class WhalePlane {
     if (this._bubbleGroup) this._bubbleGroup.visible = Boolean(bool);
   }
 
+  getWheelAnchors() {
+    this.group.updateMatrixWorld(true);
+    return [this.group.localToWorld(new THREE.Vector3(0, 0.06, 0))];
+  }
+
   getPosition() {
     return this.group.position;
   }
@@ -1157,6 +1167,9 @@ export class WhalePlane {
     this._speed = 0;
     this._altitude = 0;
     this._isFlying = false;
+    this._wasAirborne = false;
+    this._throttle = 0;
+    this._wasBoosting = false;
     this.steerAngle = 0;
     if (this._steeringWheelSpinGroup) this._steeringWheelSpinGroup.rotation.y = 0;
     this.group.position.y = groundY;
@@ -1199,9 +1212,18 @@ export class WhalePlane {
     // 1. 水平推进与气动阻尼
     const maxSpd = sprint ? s.maxSprintSpeed : s.maxNormalSpeed;
     const maxRev = -9.5;
+    const isAccelerating = Boolean(fwd && !bwd);
     let isBraking = false;
 
-    if (fwd) {
+    if (this._bumpCooldown > 0) this._bumpCooldown = Math.max(0, this._bumpCooldown - step);
+    const targetThrottle = isAccelerating || climb ? (sprint ? 1.0 : 0.8) : 0;
+    this._throttle += (targetThrottle - this._throttle) * Math.min(1, step * 9);
+
+    const isBoosting = Boolean(isMounted && sprint && (isAccelerating || climb));
+    const justBoosted = isBoosting && !this._wasBoosting;
+    this._wasBoosting = isBoosting;
+
+    if (isAccelerating) {
       const accel = sprint ? s.accel * 1.45 : s.accel;
       this._speed += accel * step;
       if (this._speed > maxSpd) {
@@ -1240,14 +1262,61 @@ export class WhalePlane {
     const yaw = this.group.rotation.y;
     const sinY = Math.sin(yaw);
     const cosY = Math.cos(yaw);
-    let nx = this.group.position.x + sinY * this._speed * step;
-    let nz = this.group.position.z + cosY * this._speed * step;
+    const vx = sinY * this._speed;
+    const vz = cosY * this._speed;
 
-    // 3. 垂直起飞 / 爬升 / 悬停 / 降落
-    const groundY = typeof getGroundHeight === 'function' ? getGroundHeight(nx, nz) : 0;
+    // 3. 3D 高度感知碰撞检测（带冷却 + 切向滑墙，降落屋顶时不横向推飞）
+    const colRes = resolveVehicleCollisions({
+      nextX: this.group.position.x + vx * step,
+      nextZ: this.group.position.z + vz * step,
+      vx,
+      vz,
+      speed: this._speed,
+      forwardX: sinY,
+      forwardZ: cosY,
+      vehicleRadius: s.colR,
+      vehicleY: this._y,
+      colliders,
+      defaultHeight: 3.8,
+    });
+    let nx = colRes.nextX;
+    let nz = colRes.nextZ;
+    this._speed = colRes.speed;
+    let maxImpactSpeed = colRes.maxImpactSpeed;
+    let impactNormal = colRes.impactNormal;
+
+    let hitBound = false;
+    let bnx = 0;
+    let bnz = 0;
+    if (nx > bounds) { nx = bounds; hitBound = true; bnx = -1; }
+    else if (nx < -bounds) { nx = -bounds; hitBound = true; bnx = 1; }
+    if (nz > bounds) { nz = bounds; hitBound = true; bnz = -1; }
+    else if (nz < -bounds) { nz = -bounds; hitBound = true; bnz = 1; }
+
+    if (hitBound) {
+      const boundImpact = Math.abs(this._speed);
+      if (boundImpact > 2.2 && boundImpact > maxImpactSpeed) {
+        maxImpactSpeed = boundImpact;
+        const len = Math.hypot(bnx, bnz) || 1;
+        impactNormal = { x: bnx / len, z: bnz / len };
+      }
+      this._speed *= 0.45;
+    }
+
+    let bumped = false;
+    if (maxImpactSpeed > 1.2 && this._bumpCooldown <= 0) {
+      bumped = true;
+      this._bumpCooldown = 0.28;
+    }
+
+    // 4. 垂直起飞 / 爬升 / 悬停 / 降落
+    const baseGroundY = typeof getGroundHeight === 'function' ? getGroundHeight(nx, nz) : 0;
+    const groundY = Math.max(baseGroundY, colRes.supportY);
     const wasFlying = this._isFlying;
+    const wasAirborne = this._wasAirborne;
     let tookOff = false;
     let justLanded = false;
+    let impactVy = 0;
 
     if (isMounted) {
       const climbBoost = sprint ? 1.25 : 1.0;
@@ -1268,6 +1337,7 @@ export class WhalePlane {
     }
 
     const maxY = groundY + s.maxAltitude;
+    const prevVy = this._vy;
     this._y += this._vy * step;
     if (this._y > maxY) {
       this._y = maxY;
@@ -1275,9 +1345,6 @@ export class WhalePlane {
     }
     if (this._y <= groundY) {
       this._y = groundY;
-      if (wasFlying) {
-        justLanded = true;
-      }
       this._vy = 0;
     }
 
@@ -1287,48 +1354,11 @@ export class WhalePlane {
       tookOff = true;
       this.emitBubbleBurst(12);
     }
-
-    // 4. 3D 高度感知碰撞检测
-    let bumped = false;
-    const colR = s.colR;
-    if (Array.isArray(colliders)) {
-      for (let i = 0; i < colliders.length; i++) {
-        const c = colliders[i];
-        if (!c) continue;
-        const obsHeight = c.height ?? 3.8;
-        if (this._altitude > obsHeight + 0.35) continue;
-        const dx = nx - c.x;
-        const dz = nz - c.z;
-        const minD = colR + (c.radius || 0.8);
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minD * minD && dSq > 1e-6) {
-          const d = Math.sqrt(dSq);
-          nx = c.x + (dx / d) * minD;
-          nz = c.z + (dz / d) * minD;
-          this._speed *= 0.45;
-          bumped = true;
-        }
-      }
+    if (wasAirborne && !this._isFlying) {
+      justLanded = true;
+      impactVy = Math.max(1.8, Math.abs(prevVy));
     }
-
-    if (nx > bounds) {
-      nx = bounds;
-      bumped = true;
-      this._speed *= 0.5;
-    } else if (nx < -bounds) {
-      nx = -bounds;
-      bumped = true;
-      this._speed *= 0.5;
-    }
-    if (nz > bounds) {
-      nz = bounds;
-      bumped = true;
-      this._speed *= 0.5;
-    } else if (nz < -bounds) {
-      nz = -bounds;
-      bumped = true;
-      this._speed *= 0.5;
-    }
+    this._wasAirborne = this._isFlying;
 
     this.group.position.set(nx, this._y, nz);
 
@@ -1426,17 +1456,29 @@ export class WhalePlane {
       z: this.group.position.z,
       speed: this._speed,
       speedRatio,
-      isJumping: this._isFlying,
-      isFlying: this._isFlying,
-      altitude: this._altitude,
-      isClimbing: climb,
-      isDescending: descend,
+      throttle: this._throttle,
+      isMounted: Boolean(isMounted),
+      isAccelerating,
       isBraking,
       isDrifting: false,
-      bumped,
-      justLanded,
-      tookOff,
+      isBoosting,
+      justBoosted,
+      isJumping: false,
+      isFlying: this._isFlying,
+      altitude: this._altitude,
+      vy: this._vy,
+      thrustRatio,
+      isClimbing: climb,
+      isDescending: descend,
+      justJumped: false,
       rampJumped: false,
+      tookOff,
+      bumped,
+      impactSpeed: bumped ? maxImpactSpeed : 0,
+      impactNormal: bumped ? impactNormal : null,
+      justLanded,
+      impactVy,
+      steerAngle: this.steerAngle,
     };
   }
 

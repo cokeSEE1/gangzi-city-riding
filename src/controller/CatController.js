@@ -129,19 +129,22 @@ export class CatController {
         const minDist = this.catRadius + c.radius;
 
         if (dist < minDist) {
-          if (c.standable && this.catModel.position.y >= c.height - 0.14) {
-            standableHeight = Math.max(standableHeight, c.height);
-          } else {
-            this.isColliding = true;
-            const nx = dist > 1e-5 ? dx / dist : 1;
-            const nz = dist > 1e-5 ? dz / dist : 0;
-            nextX = c.x + nx * minDist;
-            nextZ = c.z + nz * minDist;
-            const vn = this.velocity.x * nx + this.velocity.z * nz;
-            if (vn < 0) {
-              this.velocity.x -= vn * nx;
-              this.velocity.z -= vn * nz;
+          const topY = c.topY ?? c.height ?? 4.0;
+          if (this.catModel.position.y >= topY - 0.14) {
+            if (c.standable) {
+              standableHeight = Math.max(standableHeight, topY);
             }
+            continue;
+          }
+          this.isColliding = true;
+          const nx = dist > 1e-5 ? dx / dist : 1;
+          const nz = dist > 1e-5 ? dz / dist : 0;
+          nextX = c.x + nx * minDist;
+          nextZ = c.z + nz * minDist;
+          const vn = this.velocity.x * nx + this.velocity.z * nz;
+          if (vn < 0) {
+            this.velocity.x -= vn * nx;
+            this.velocity.z -= vn * nz;
           }
         }
       }

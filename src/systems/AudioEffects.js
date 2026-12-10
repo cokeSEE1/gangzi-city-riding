@@ -1,7 +1,9 @@
 export class SoundFX {
-  constructor() {
+  constructor({ worldAudio = null } = {}) {
+    this.worldAudio = worldAudio;
     this.ctx = null;
     this.masterGain = null;
+    this.noiseBuffer = null;
     this.muted = false;
     this.lastBumpAt = 0;
 
@@ -14,12 +16,23 @@ export class SoundFX {
   _ensureContext() {
     try {
       if (!this.ctx) {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return null;
-        this.ctx = new AudioCtx();
+        const sharedCtx = this.worldAudio?.getContext?.() || null;
+        if (sharedCtx) {
+          this.ctx = sharedCtx;
+        } else {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return null;
+          this.ctx = new AudioCtx();
+        }
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.muted ? 0 : 0.42;
-        this.masterGain.connect(this.ctx.destination);
+        const targetBus = this.worldAudio?.getBus?.('sfx') || this.ctx.destination;
+        this.masterGain.connect(targetBus);
+
+        const len = Math.floor(this.ctx.sampleRate * 0.6);
+        this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = this.noiseBuffer.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
       }
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
@@ -237,13 +250,8 @@ export class SoundFX {
   playPigeonFlap() {
     this._play((ctx, now) => {
       const dur = 0.48;
-      const bufLen = Math.floor(ctx.sampleRate * dur);
-      const buffer = ctx.createBuffer(1, bufLen, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufLen; i++) data[i] = Math.random() * 2 - 1;
-
       const src = ctx.createBufferSource();
-      src.buffer = buffer;
+      src.buffer = this.noiseBuffer;
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
@@ -286,13 +294,8 @@ export class SoundFX {
   playRampWhoosh() {
     this._play((ctx, now) => {
       const dur = 0.36;
-      const bufLen = Math.floor(ctx.sampleRate * dur);
-      const buffer = ctx.createBuffer(1, bufLen, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufLen; i++) data[i] = Math.random() * 2 - 1;
-
       const src = ctx.createBufferSource();
-      src.buffer = buffer;
+      src.buffer = this.noiseBuffer;
 
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';

@@ -23,6 +23,7 @@ export class CityInteractions {
     this._elapsed = 0;
     this._dummy = new THREE.Object3D();
     this._pigeonScatterCooldown = 0;
+    this._honkGlobalCooldown = 0;
 
     // 1. 构建 14 只低模白鸽（仅 3 Draw Calls）
     this._pigeons = [];
@@ -171,15 +172,16 @@ export class CityInteractions {
   }
 
   _triggerBusYield(idx) {
+    const bus = this.buses[idx];
     const st = this._busStates[idx];
-    if (!st || st.cooldown > 0) return false;
+    if (!bus?.group?.visible || !st || st.cooldown > 0) return false;
     st.yieldTimer = 2.5;
     st.flashTimer = 0.6;
     st.cooldown = 4.2;
-    if (this.onBusHonk) {
-      const bus = this.buses[idx];
+    if (this.onBusHonk && this._honkGlobalCooldown <= 0) {
+      this._honkGlobalCooldown = 0.7;
       const pos = bus?.group ? bus.group.position.clone() : new THREE.Vector3();
-      this.onBusHonk(idx, pos);
+      this.onBusHonk(idx, pos, bus);
     }
     return true;
   }
@@ -211,10 +213,12 @@ export class CityInteractions {
       this._scatterPigeons(false);
     }
 
-    // 2. 巡游小巴 12m 内礼让鸣笛闪灯
+    // 2. 巡游小巴与路网汽车 12m 内礼让鸣笛闪灯
     for (let i = 0; i < this.buses.length; i++) {
-      const bPos = this.buses[i]?.group?.position;
-      if (bPos && Math.hypot(pos.x - bPos.x, pos.z - bPos.z) <= 12.0) {
+      const bus = this.buses[i];
+      if (!bus?.group?.visible) continue;
+      const bPos = bus.group.position;
+      if (bPos && Math.abs((pos.y || 0) - bPos.y) < 5.5 && Math.hypot(pos.x - bPos.x, pos.z - bPos.z) <= 12.0) {
         this._triggerBusYield(i);
       }
     }
@@ -261,22 +265,28 @@ export class CityInteractions {
     if (this._pigeonScatterCooldown > 0) {
       this._pigeonScatterCooldown = Math.max(0, this._pigeonScatterCooldown - safeDt);
     }
+    if (this._honkGlobalCooldown > 0) {
+      this._honkGlobalCooldown = Math.max(0, this._honkGlobalCooldown - safeDt);
+    }
 
-    // 1. 被动靠近检测
+    // 1. 被动靠近检测（加入高度差校验，高空飞过不惊动地面鸽子和小巴）
     if (playerPos) {
+      const fY = this.fountain.center.y ?? 0;
       const fDist = Math.hypot(playerPos.x - this.fountain.center.x, playerPos.z - this.fountain.center.z);
-      if (fDist < 6.2) {
+      if (fDist < 6.2 && Math.abs((playerPos.y || 0) - fY) < 5.5) {
         this._scatterPigeons(false);
       }
       for (let i = 0; i < this.buses.length; i++) {
-        const bPos = this.buses[i]?.group?.position;
-        if (bPos && Math.hypot(playerPos.x - bPos.x, playerPos.z - bPos.z) < 9.5) {
+        const bus = this.buses[i];
+        if (!bus?.group?.visible) continue;
+        const bPos = bus.group.position;
+        if (bPos && Math.abs((playerPos.y || 0) - bPos.y) < 5.5 && Math.hypot(playerPos.x - bPos.x, playerPos.z - bPos.z) < 9.5) {
           this._triggerBusYield(i);
         }
       }
       for (let i = 0; i < this.shops.length; i++) {
         const sp = this.shops[i].pos;
-        if (Math.hypot(playerPos.x - sp.x, playerPos.z - sp.z) < 6.0) {
+        if (Math.abs((playerPos.y || 0) - (sp.y ?? 0)) < 5.5 && Math.hypot(playerPos.x - sp.x, playerPos.z - sp.z) < 6.0) {
           this._triggerShop(i, false);
         }
       }
@@ -394,8 +404,11 @@ export class CityInteractions {
       if (st.flashTimer > 0) {
         st.flashTimer = Math.max(0, st.flashTimer - dt);
         const blinkOn = Math.floor(st.flashTimer / 0.15) % 2 === 0;
-        if (bus.headlightMat) {
-          bus.headlightMat.emissiveIntensity = blinkOn ? 3.2 : 0.3;
+        const nextIntensity = st.flashTimer > 0 ? (blinkOn ? 3.2 : 0.3) : null;
+        if (typeof bus.setFlashIntensity === 'function') {
+          bus.setFlashIntensity(nextIntensity);
+        } else if (bus.headlightMat) {
+          bus.headlightMat.emissiveIntensity = nextIntensity ?? 0.3;
         }
       }
     }

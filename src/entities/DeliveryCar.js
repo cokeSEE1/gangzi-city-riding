@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { isPointInRamp, isFacingRamp, resolveVehicleCollisions } from './vehiclePhysics.js';
 
 const SU7_GLTF_URL = '/models/su7/sm_car.gltf';
 const SU7_SCALE = 0.78;
@@ -103,6 +104,9 @@ export class DeliveryCar {
     this._isJumping = false;
     this._wasJumpHeld = false;
     this._rampCooldown = 0;
+    this._bumpCooldown = 0;
+    this._throttle = 0;
+    this._wasBoosting = false;
     this._nightMode = false;
     this._hornTimer = 0;
     this._joyTimer = 0;
@@ -594,6 +598,30 @@ export class DeliveryCar {
     return Math.hypot(dx, dz);
   }
 
+  getWheelAnchors() {
+    this.group.updateMatrixWorld(true);
+    const s = this.spec;
+    const halfTrack = (s?.track || 1.52) * 0.5;
+    const rearZ = s?.wbR ?? -1.16;
+    return [
+      this.group.localToWorld(new THREE.Vector3(-halfTrack, 0.05, rearZ)),
+      this.group.localToWorld(new THREE.Vector3(halfTrack, 0.05, rearZ)),
+    ];
+  }
+
+  getExhaustAnchors() {
+    this.group.updateMatrixWorld(true);
+    const s = this.spec;
+    const rearZ = -(s?.L || 3.6) * 0.5 - 0.06;
+    if (s?.style === 'supercar') {
+      return [
+        this.group.localToWorld(new THREE.Vector3(-0.36, 0.32, rearZ)),
+        this.group.localToWorld(new THREE.Vector3(0.36, 0.32, rearZ)),
+      ];
+    }
+    return [this.group.localToWorld(new THREE.Vector3(0.42, 0.28, rearZ))];
+  }
+
   setNightMode(bool) {
     this._nightMode = Boolean(bool);
     this._updateLightState(false);
@@ -637,6 +665,12 @@ export class DeliveryCar {
     const dy = typeof getGroundHeight === 'function' ? getGroundHeight(dx, dz) : 0;
     catModel.position.set(dx, dy, dz);
     catModel.rotation.set(0, yaw, 0);
+    this._speed = 0;
+    this._vy = 0;
+    this._isJumping = false;
+    this.steerAngle = 0;
+    this._throttle = 0;
+    this._wasBoosting = false;
   }
 
   update(dt, { isMounted = false, keys = null, colliders = [], ramps = [], bounds = 92, catModel = null, getGroundHeight = null } = {}) {
@@ -648,23 +682,32 @@ export class DeliveryCar {
     const right = isMounted && hasKey(keys, 'right', 'd', 'D', 'KeyD', 'ArrowRight');
     const sprint = isMounted && hasKey(keys, 'sprint', 'shift', 'Shift', 'ShiftLeft', 'ShiftRight');
     const jumpHeld = isMounted && hasKey(keys, 'jump', 'space', 'Space', ' ');
-    const brakeKey = isMounted && hasKey(keys, 'brake');
+
+    if (this._bumpCooldown > 0) this._bumpCooldown = Math.max(0, this._bumpCooldown - step);
 
     const isSedan = s.style === 'sedan';
     const maxSpd = sprint ? s.maxSprintSpeed : s.maxNormalSpeed;
     const maxRev = -s.maxNormalSpeed * 0.45;
+    const isAccelerating = Boolean(fwd && !bwd);
     let isBraking = false;
 
-    if (fwd) {
+    const targetThrottle = isAccelerating ? (sprint ? 1.0 : 0.8) : 0;
+    this._throttle += (targetThrottle - this._throttle) * Math.min(1, step * 10);
+
+    const isBoosting = Boolean(isAccelerating && sprint && !this._isJumping);
+    const justBoosted = isBoosting && !this._wasBoosting;
+    this._wasBoosting = isBoosting;
+
+    if (isAccelerating) {
       const torqueCurve = isSedan ? (1 - 0.35 * Math.min(1, Math.max(0, this._speed) / Math.max(1, maxSpd))) : 1;
       const a = (sprint ? s.accel * (isSedan ? 1.28 : 1.32) : s.accel) * torqueCurve;
       this._speed += a * step;
       if (this._speed > maxSpd) this._speed += (maxSpd - this._speed) * Math.min(1, step * 5);
-    } else if (bwd || brakeKey) {
+    } else if (bwd) {
       if (this._speed > 0.6) {
         isBraking = true;
         this._speed = Math.max(0, this._speed - s.accel * (isSedan ? 2.25 : 1.9) * step);
-      } else if (bwd) {
+      } else {
         this._speed = Math.max(maxRev, this._speed - s.accel * 0.85 * step);
       }
     } else {
@@ -682,7 +725,7 @@ export class DeliveryCar {
     this.steerAngle += (targetSteer - this.steerAngle) * Math.min(1, step * (isSedan ? 8.5 : 11));
 
     const isDrifting = Boolean(
-      isMounted && !this._isJumping && Math.abs(this._speed) > s.maxNormalSpeed * 0.62 && Math.abs(steerInput) > 0.1,
+      isMounted && !this._isJumping && sprint && this._speed > s.maxNormalSpeed * 0.55 && Math.abs(steerInput) > 0.1,
     );
 
     if (Math.abs(this._speed) > 0.08) {
@@ -695,69 +738,81 @@ export class DeliveryCar {
     const yaw = this.group.rotation.y;
     const sinY = Math.sin(yaw);
     const cosY = Math.cos(yaw);
-    let nx = this.group.position.x + sinY * this._speed * step;
-    let nz = this.group.position.z + cosY * this._speed * step;
+    const vx = sinY * this._speed;
+    const vz = cosY * this._speed;
+
+    const colRes = resolveVehicleCollisions({
+      nextX: this.group.position.x + vx * step,
+      nextZ: this.group.position.z + vz * step,
+      vx,
+      vz,
+      speed: this._speed,
+      forwardX: sinY,
+      forwardZ: cosY,
+      vehicleRadius: s.colR || 1.2,
+      vehicleY: this._y,
+      colliders,
+      defaultHeight: 4.0,
+    });
+    let nx = colRes.nextX;
+    let nz = colRes.nextZ;
+    this._speed = colRes.speed;
+    let maxImpactSpeed = colRes.maxImpactSpeed;
+    let impactNormal = colRes.impactNormal;
+
+    let hitBound = false;
+    let bnx = 0;
+    let bnz = 0;
+    if (nx > bounds) { nx = bounds; hitBound = true; bnx = -1; }
+    else if (nx < -bounds) { nx = -bounds; hitBound = true; bnx = 1; }
+    if (nz > bounds) { nz = bounds; hitBound = true; bnz = -1; }
+    else if (nz < -bounds) { nz = -bounds; hitBound = true; bnz = 1; }
+
+    if (hitBound) {
+      const boundImpact = Math.abs(this._speed);
+      if (boundImpact > 2.2 && boundImpact > maxImpactSpeed) {
+        maxImpactSpeed = boundImpact;
+        const len = Math.hypot(bnx, bnz) || 1;
+        impactNormal = { x: bnx / len, z: bnz / len };
+      }
+      this._speed *= 0.45;
+    }
 
     let bumped = false;
-    const colR = s.colR || 1.2;
-    if (Array.isArray(colliders)) {
-      for (let i = 0; i < colliders.length; i++) {
-        const c = colliders[i];
-        if (!c) continue;
-        const dx = nx - c.x;
-        const dz = nz - c.z;
-        const minD = colR + (c.radius || 0.8);
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minD * minD && dSq > 1e-6) {
-          const d = Math.sqrt(dSq);
-          const ox = dx / d;
-          const oz = dz / d;
-          nx = c.x + ox * minD;
-          nz = c.z + oz * minD;
-          this._speed *= 0.45;
-          bumped = true;
-        }
-      }
+    if (maxImpactSpeed > 1.2 && this._bumpCooldown <= 0) {
+      bumped = true;
+      this._bumpCooldown = 0.28;
+      this._suspVel += 1.6 * Math.min(1, maxImpactSpeed / 14);
     }
-    if (nx > bounds) { nx = bounds; bumped = true; this._speed *= 0.5; }
-    else if (nx < -bounds) { nx = -bounds; bumped = true; this._speed *= 0.5; }
-    if (nz > bounds) { nz = bounds; bumped = true; this._speed *= 0.5; }
-    else if (nz < -bounds) { nz = -bounds; bumped = true; this._speed *= 0.5; }
 
     this.group.position.x = nx;
     this.group.position.z = nz;
 
     let rampJumped = false;
     let justLanded = false;
+    let impactVy = 0;
+    let justJumped = false;
     if (this._rampCooldown > 0) this._rampCooldown -= step;
 
     if (!this._isJumping && jumpHeld && !this._wasJumpHeld) {
       this._vy = 5.4;
       this._isJumping = true;
+      justJumped = true;
+      this._suspVel += 2.2;
     }
     this._wasJumpHeld = jumpHeld;
 
-    if (!this._isJumping && this._rampCooldown <= 0 && Math.abs(this._speed) > 4.2 && Array.isArray(ramps)) {
+    if (!this._isJumping && this._rampCooldown <= 0 && this._speed > 4.2 && Array.isArray(ramps)) {
       for (let i = 0; i < ramps.length; i++) {
         const r = ramps[i];
         if (!r) continue;
-        const dx = nx - (r.x ?? 0);
-        const dz = nz - (r.z ?? 0);
-        let onRamp = false;
-        if (r.radius != null) {
-          onRamp = dx * dx + dz * dz <= r.radius * r.radius;
-        } else {
-          const rYaw = -(r.rotY ?? r.rotationY ?? 0);
-          const lx = dx * Math.cos(rYaw) - dz * Math.sin(rYaw);
-          const lz = dx * Math.sin(rYaw) + dz * Math.cos(rYaw);
-          const hw = (r.width ?? 3.6) * 0.5;
-          const hl = (r.length ?? 5.0) * 0.5;
-          onRamp = Math.abs(lx) <= hw && Math.abs(lz) <= hl;
-        }
-        if (onRamp) {
-          this._vy = Math.max(8.8, Math.min(14.5, Math.abs(this._speed) * 0.65));
+        if (isFacingRamp(sinY, cosY, this._speed, r) && isPointInRamp(nx, nz, r)) {
+          const defaultVy = Math.max(8.8, Math.min(14.5, this._speed * 0.65));
+          const rampBoost = r.launchVy ?? r.boostVy ?? r.boostY;
+          this._vy = typeof rampBoost === 'number' ? Math.max(rampBoost, defaultVy) : defaultVy;
           this._isJumping = true;
           this._rampCooldown = 0.75;
+          this._suspVel += 2.6;
           rampJumped = true;
           break;
         }
@@ -777,6 +832,7 @@ export class DeliveryCar {
         targetTerrainPitch = THREE.MathUtils.clamp(-Math.atan2(gFront - gRear, wheelBase), -0.18, 0.18);
       }
     }
+    groundY = Math.max(groundY, colRes.supportY);
     this._terrainPitch += (targetTerrainPitch - this._terrainPitch) * Math.min(1, step * 12);
 
     if (this._isJumping || this._y > groundY + 0.26) {
@@ -784,11 +840,12 @@ export class DeliveryCar {
       this._vy -= 24 * step;
       this._y += this._vy * step;
       if (this._y <= groundY) {
+        impactVy = Math.abs(this._vy);
         this._y = groundY;
         this._vy = 0;
         this._isJumping = false;
         justLanded = true;
-        this._suspVel -= 2.4;
+        this._suspVel -= 1.6 + Math.min(3.8, impactVy * 0.35);
       }
     } else {
       this._y += (groundY - this._y) * Math.min(1, step * 24);
@@ -821,7 +878,7 @@ export class DeliveryCar {
     const targetPitch = this._isJumping
       ? THREE.MathUtils.clamp(-this._vy * 0.025, -0.24, 0.24)
       : (isBraking
-        ? (isSedan ? 0.044 : 0.055)
+        ? (isSedan ? 0.075 : 0.095) * THREE.MathUtils.clamp(speedRatio * 1.35, 0.35, 1.0)
         : (fwd ? -(isSedan ? 0.028 : 0.035) * (sprint ? 1.35 : 1) : 0));
     const targetRoll = -this.steerAngle * Math.min(1, Math.abs(this._speed) / 14)
       * (isSedan ? (isDrifting ? 0.11 : 0.075) : (isDrifting ? 0.22 : 0.12));
@@ -852,12 +909,27 @@ export class DeliveryCar {
       z: this.group.position.z,
       speed: this._speed,
       speedRatio,
-      isJumping: this._isJumping,
+      throttle: this._throttle,
+      isMounted: Boolean(isMounted),
+      isAccelerating,
       isBraking,
       isDrifting,
-      bumped,
-      justLanded,
+      isBoosting,
+      justBoosted,
+      isJumping: this._isJumping,
+      isFlying: false,
+      altitude,
+      vy: this._vy,
+      thrustRatio: 0,
+      justJumped,
       rampJumped,
+      tookOff: false,
+      bumped,
+      impactSpeed: bumped ? maxImpactSpeed : 0,
+      impactNormal: bumped ? impactNormal : null,
+      justLanded,
+      impactVy,
+      steerAngle: this.steerAngle,
     };
   }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isPointInRamp, isFacingRamp, resolveVehicleCollisions } from './vehiclePhysics.js';
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const DEFAULT_POSITION = new THREE.Vector3(3.2, 0, -2.5);
@@ -181,42 +182,6 @@ function captureRestTransform(node) {
 }
 
 /**
- * 判断世界坐标 (x, z) 是否命中城市跳台区域（支持圆形 / 轴对齐矩形 / 旋转矩形）
- */
-function isPointInRamp(x, z, ramp) {
-  if (!ramp) return false;
-
-  if (
-    typeof ramp.minX === 'number' &&
-    typeof ramp.maxX === 'number' &&
-    typeof ramp.minZ === 'number' &&
-    typeof ramp.maxZ === 'number'
-  ) {
-    return x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ;
-  }
-
-  const rx = ramp.x ?? ramp.position?.x ?? 0;
-  const rz = ramp.z ?? ramp.position?.z ?? 0;
-  const dx = x - rx;
-  const dz = z - rz;
-
-  if (typeof ramp.width === 'number' && typeof ramp.length === 'number') {
-    const rotY = ramp.rotationY ?? ramp.rotation ?? 0;
-    const cos = Math.cos(-rotY);
-    const sin = Math.sin(-rotY);
-    const localX = dx * cos - dz * sin;
-    const localZ = dx * sin + dz * cos;
-    return (
-      Math.abs(localX) <= ramp.width * 0.5 + 0.35 &&
-      Math.abs(localZ) <= ramp.length * 0.5 + 0.35
-    );
-  }
-
-  const radius = ramp.radius ?? ramp.r ?? 1.65;
-  return Math.hypot(dx, dz) <= radius;
-}
-
-/**
  * 《刚子 3D 城市骑行》Pixar 治愈系复古低跨步巡航单车 + 全身次级动态与 3D 解析 IK 系统
  * 面向 +Z，轮半径 0.44m，100% 对齐 BIKE_RIG_CONFIG，兼容 14 骨高精刚子模型
  */
@@ -237,6 +202,8 @@ export class Bicycle {
     this.bikeRadius = 0.62;
     this.maxNormalSpeed = 12.8;
     this.maxSprintSpeed = 16.5;
+    this.accelNormal = 11.8;
+    this.accelBoost = 16.0;
     this.maxReverseSpeed = -4.5;
     this.jumpVelocity = 7.8;
     this.gravity = 22.0;
@@ -308,6 +275,11 @@ export class Bicycle {
     this._joyTimer = 0;
     this._bumpCooldown = 0;
     this._rampCooldown = 0;
+    this._throttle = 0;
+    this._wasBoosting = false;
+    this._suspY = 0;
+    this._suspVel = 0;
+    this._squashY = 1;
     this._spaceWasDown = false;
     this._smoothTorsoPitch = 0;
     this._smoothTorsoRoll = 0;
@@ -2045,13 +2017,29 @@ export class Bicycle {
         z: this.group.position.z,
         speed: 0,
         speedRatio: 0,
+        throttle: 0,
         isMounted: false,
-        isDrifting: false,
-        isJumping: false,
+        isAccelerating: false,
         isBraking: false,
+        isDrifting: false,
+        isBoosting: false,
+        justBoosted: false,
+        isJumping: false,
+        isFlying: false,
+        altitude: 0,
+        vy: 0,
+        thrustRatio: 0,
+        justJumped: false,
         rampJumped: false,
+        tookOff: false,
         bumped: false,
+        impactSpeed: 0,
+        impactNormal: null,
         justLanded: false,
+        impactVy: 0,
+        steerAngle: this.steerAngle,
+        wheelDelta: 0,
+        crankAngle: this.crankAngle,
       };
     }
 
@@ -2067,15 +2055,31 @@ export class Bicycle {
       return {
         x: this.group.position.x,
         z: this.group.position.z,
-        speed: Math.abs(this.speed),
+        speed: this.speed,
         speedRatio: staticRatio,
+        throttle: this._throttle,
         isMounted: true,
-        isDrifting: this.isDrifting,
-        isJumping: this.isJumping,
+        isAccelerating: false,
         isBraking: this.isBraking,
+        isDrifting: this.isDrifting,
+        isBoosting: false,
+        justBoosted: false,
+        isJumping: this.isJumping,
+        isFlying: false,
+        altitude: 0,
+        vy: this.vy,
+        thrustRatio: 0,
+        justJumped: false,
         rampJumped: false,
+        tookOff: false,
         bumped: false,
+        impactSpeed: 0,
+        impactNormal: null,
         justLanded: false,
+        impactVy: 0,
+        steerAngle: this.steerAngle,
+        wheelDelta: 0,
+        crankAngle: this.crankAngle,
       };
     }
 
@@ -2092,15 +2096,21 @@ export class Bicycle {
 
     const turnInput = (leftDown ? 1 : 0) - (rightDown ? 1 : 0);
 
-    // 3. 纵向加减速与刹车状态（按 S 刹车时尾灯高亮红光）
+    // 3. 纵向加减速与刹车状态（仅在实际前进滑行且按 S 时触发刹车）
     const maxForward = shiftDown ? this.maxSprintSpeed : this.maxNormalSpeed;
     const isAccelerating = forwardDown && !brakeDown;
-    const isBraking = brakeDown && !forwardDown && (this.speed > 0.15 || this.speed >= -0.05);
+    const isBraking = brakeDown && !forwardDown && this.speed > 0.3;
     this.isBraking = isBraking;
     this._lastAccelInput = isAccelerating ? (shiftDown ? 1.35 : 1.0) : (isBraking ? -1.0 : 0);
+    const targetThrottle = isAccelerating ? (shiftDown ? 1.0 : 0.78) : 0;
+    this._throttle = lerp(this._throttle, targetThrottle, dampFactor(10, safeDt));
+
+    const isBoosting = Boolean(isAccelerating && shiftDown && !this.isJumping);
+    const justBoosted = isBoosting && !this._wasBoosting;
+    this._wasBoosting = isBoosting;
 
     if (isAccelerating) {
-      const accel = shiftDown ? 16.0 : 11.8;
+      const accel = shiftDown ? this.accelBoost : this.accelNormal;
       this.speed = Math.min(maxForward, this.speed + accel * safeDt);
     } else if (brakeDown && !forwardDown) {
       if (this.speed > 0.25) {
@@ -2159,9 +2169,13 @@ export class Bicycle {
     this.bikeBody.rotation.z = this.roll;
 
     // 5. 手动跳跃输入
+    let justJumped = false;
     if (spaceDown && !this._spaceWasDown && !this.isJumping) {
       this.vy = this.jumpVelocity;
       this.isJumping = true;
+      justJumped = true;
+      this._suspVel += 2.2;
+      this._squashY = 1.08;
     }
     this._spaceWasDown = spaceDown;
 
@@ -2170,62 +2184,28 @@ export class Bicycle {
     const forwardX = Math.sin(yaw);
     const forwardZ = Math.cos(yaw);
 
-    let vx = forwardX * this.speed;
-    let vz = forwardZ * this.speed;
+    const vx = forwardX * this.speed;
+    const vz = forwardZ * this.speed;
 
-    let nextX = this.group.position.x + vx * safeDt;
-    let nextZ = this.group.position.z + vz * safeDt;
-
-    let bumped = false;
-    let supportY = 0;
-
-    if (Array.isArray(colliders)) {
-      for (let i = 0; i < colliders.length; i += 1) {
-        const c = colliders[i];
-        if (!c) continue;
-
-        const cx = c.x ?? c.position?.x ?? 0;
-        const cz = c.z ?? c.position?.z ?? 0;
-        const cr = c.radius ?? c.r ?? 0.6;
-        const typeStr = String(c.type ?? c.kind ?? '').toLowerCase();
-        const isRock =
-          typeStr.includes('rock') ||
-          typeStr.includes('stone') ||
-          Boolean(c.standable) ||
-          Boolean(c.walkable) ||
-          Boolean(c.canJumpOn);
-        const topY = c.topY ?? c.height ?? (isRock ? 0.65 : 4.0);
-
-        const dx = nextX - cx;
-        const dz = nextZ - cz;
-        const dist = Math.hypot(dx, dz);
-        const minDist = this.bikeRadius + cr;
-
-        if (dist < minDist) {
-          if (isRock && this.group.position.y >= topY - 0.22) {
-            supportY = Math.max(supportY, topY);
-            continue;
-          }
-
-          const nx = dist > 1e-5 ? dx / dist : forwardX;
-          const nz = dist > 1e-5 ? dz / dist : forwardZ;
-          nextX = cx + nx * minDist;
-          nextZ = cz + nz * minDist;
-
-          const inwardDot = vx * nx + vz * nz;
-          if (inwardDot < 0) {
-            vx -= inwardDot * nx;
-            vz -= inwardDot * nz;
-            this.speed = (vx * forwardX + vz * forwardZ) * 0.88;
-
-            if (Math.abs(inwardDot) > 1.2 && this._bumpCooldown <= 0) {
-              bumped = true;
-              this._bumpCooldown = 0.25;
-            }
-          }
-        }
-      }
-    }
+    const colRes = resolveVehicleCollisions({
+      nextX: this.group.position.x + vx * safeDt,
+      nextZ: this.group.position.z + vz * safeDt,
+      vx,
+      vz,
+      speed: this.speed,
+      forwardX,
+      forwardZ,
+      vehicleRadius: this.bikeRadius,
+      vehicleY: this.group.position.y,
+      colliders,
+      defaultHeight: 4.0,
+    });
+    let nextX = colRes.nextX;
+    let nextZ = colRes.nextZ;
+    this.speed = colRes.speed;
+    let supportY = colRes.supportY;
+    let maxImpactSpeed = colRes.maxImpactSpeed;
+    let impactNormal = colRes.impactNormal;
 
     // 边界限制
     let minX = -this._lastBounds;
@@ -2245,34 +2225,49 @@ export class Bicycle {
     }
 
     let hitBound = false;
+    let bnx = 0;
+    let bnz = 0;
     if (nextX < minX) {
       nextX = minX;
       hitBound = true;
+      bnx = 1;
     } else if (nextX > maxX) {
       nextX = maxX;
       hitBound = true;
+      bnx = -1;
     }
     if (nextZ < minZ) {
       nextZ = minZ;
       hitBound = true;
+      bnz = 1;
     } else if (nextZ > maxZ) {
       nextZ = maxZ;
       hitBound = true;
+      bnz = -1;
     }
 
     if (hitBound) {
-      if (Math.abs(this.speed) > 2.2 && this._bumpCooldown <= 0) {
-        bumped = true;
-        this._bumpCooldown = 0.25;
+      const boundImpact = Math.abs(this.speed);
+      if (boundImpact > 2.2 && boundImpact > maxImpactSpeed) {
+        maxImpactSpeed = boundImpact;
+        const len = Math.hypot(bnx, bnz) || 1;
+        impactNormal = { x: bnx / len, z: bnz / len };
       }
       this.speed *= 0.45;
+    }
+
+    let bumped = false;
+    if (maxImpactSpeed > 1.2 && this._bumpCooldown <= 0) {
+      bumped = true;
+      this._bumpCooldown = 0.25;
+      this._suspVel += 1.4 * clamp(maxImpactSpeed / 12, 0.25, 1.0);
     }
 
     this.group.position.x = nextX;
     this.group.position.z = nextZ;
     supportY = Math.max(supportY, groundAt(nextX, nextZ));
 
-    // 7. 城市跳台飞跃检测（速度 > 4.5 m/s 驶过 ramps 区域自动腾空飞跃）
+    // 7. 城市跳台飞跃检测（正向驶过 ramps 区域自动腾空飞跃）
     let rampJumped = false;
     if (
       Array.isArray(ramps) &&
@@ -2284,13 +2279,19 @@ export class Bicycle {
       for (let i = 0; i < ramps.length; i += 1) {
         const ramp = ramps[i];
         const minSpeed = ramp?.minSpeed ?? 4.5;
-        if (this.speed > minSpeed && isPointInRamp(nextX, nextZ, ramp)) {
+        if (
+          this.speed > minSpeed &&
+          isFacingRamp(forwardX, forwardZ, this.speed, ramp) &&
+          isPointInRamp(nextX, nextZ, ramp)
+        ) {
           const defaultLaunchVy = clamp(9.4 + (this.speed - 4.5) * 0.26, 9.4, 12.2);
           const rampBoost = ramp?.launchVy ?? ramp?.boostVy ?? ramp?.boostY;
           this.vy = typeof rampBoost === 'number' ? Math.max(rampBoost, defaultLaunchVy) : defaultLaunchVy;
           this.isJumping = true;
           this._rampCooldown = 0.65;
           this._joyTimer = Math.max(this._joyTimer, 0.75);
+          this._suspVel += 2.6;
+          this._squashY = 1.09;
           rampJumped = true;
           break;
         }
@@ -2299,6 +2300,7 @@ export class Bicycle {
 
     // 8. 垂直重力抛物线与平滑上下人行道/展厅台阶
     let justLanded = false;
+    let impactVy = 0;
     if (this.isJumping || this.group.position.y > supportY + 0.26) {
       this.vy -= this.gravity * safeDt;
       let nextY = this.group.position.y + this.vy * safeDt;
@@ -2306,6 +2308,9 @@ export class Bicycle {
       if (nextY <= supportY) {
         if (this.isJumping || this.vy < -1.8) {
           justLanded = true;
+          impactVy = Math.abs(this.vy);
+          this._suspVel -= 1.6 + Math.min(3.6, impactVy * 0.34);
+          this._squashY = 0.90;
         }
         nextY = supportY;
         this.vy = 0;
@@ -2320,11 +2325,19 @@ export class Bicycle {
       this.isJumping = false;
     }
 
-    // 跳跃腾空时的抬头/压头俯仰感 + 刹车轻微前俯
+    // 弹簧悬架 + 挤压拉伸 + 刹车点头（按速度比例缩放）
+    this._suspVel += (-this._suspY * 52 - this._suspVel * 9.0) * safeDt;
+    this._suspY = clamp(this._suspY + this._suspVel * safeDt, -0.08, 0.12);
+    this._squashY = lerp(this._squashY, 1.0, dampFactor(14, safeDt));
+    const xzScale = 1 / Math.sqrt(Math.max(0.85, this._squashY));
+    this.bikeBody.position.y = this._suspY;
+    this.bikeBody.scale.set(xzScale, this._squashY, xzScale);
+
+    // 跳跃腾空时的抬头/压头俯仰感 + 急刹前俯
     const targetPitch = this.isJumping
       ? clamp(-this.vy * 0.032, -0.24, 0.24)
-      : isBraking && this.speed > 1.2
-        ? 0.045
+      : isBraking && this.speed > 1.0
+        ? 0.095 * clamp(speedRatio * 1.4, 0.3, 1.0)
         : 0;
     this.pitch = lerp(this.pitch, targetPitch, dampFactor(12, safeDt));
     this.bikeBody.rotation.x = this.pitch;
@@ -2352,16 +2365,38 @@ export class Bicycle {
     return {
       x: this.group.position.x,
       z: this.group.position.z,
-      speed: Math.abs(this.speed),
+      speed: this.speed,
       speedRatio,
+      throttle: this._throttle,
       isMounted: true,
-      isDrifting: this.isDrifting,
-      isJumping: this.isJumping,
+      isAccelerating,
       isBraking,
+      isDrifting: this.isDrifting,
+      isBoosting,
+      justBoosted,
+      isJumping: this.isJumping,
+      isFlying: false,
+      altitude: Math.max(0, this.group.position.y - supportY),
+      vy: this.vy,
+      thrustRatio: 0,
+      justJumped,
       rampJumped,
+      tookOff: false,
       bumped,
+      impactSpeed: bumped ? maxImpactSpeed : 0,
+      impactNormal: bumped ? impactNormal : null,
       justLanded,
+      impactVy,
+      steerAngle: this.steerAngle,
+      wheelDelta,
+      crankAngle: this.crankAngle,
     };
+  }
+
+  getWheelAnchors() {
+    this.group.updateMatrixWorld(true);
+    const v = new THREE.Vector3(0, 0.05, BIKE_RIG_CONFIG.rearAxleZ);
+    return [this.group.localToWorld(v)];
   }
 
   _updateTailLightMaterial() {

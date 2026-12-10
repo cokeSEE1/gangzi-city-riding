@@ -9,11 +9,38 @@ export class PerfHUD {
     this._frames = 0;
     this._accum = 0;
     this._fps = 60;
-    this._visible = true;
+    this._visible = false;
+    this._onKeyDown = null;
 
     if (typeof document !== 'undefined' && this.container) {
       this._createDOM();
+      this._bindToggleKey();
     }
+  }
+
+  _bindToggleKey() {
+    if (typeof window === 'undefined') return;
+    this._onKeyDown = (e) => {
+      if (e.repeat || e.code !== 'F3') return;
+      if (document.body?.classList.contains('gta-loading')) return;
+      e.preventDefault();
+      this.toggle();
+    };
+    window.addEventListener('keydown', this._onKeyDown);
+  }
+
+  setVisible(visible) {
+    this._visible = Boolean(visible);
+    if (!this.el) return;
+    this.el.style.display = this._visible ? 'block' : 'none';
+    if (this._visible) {
+      this._accum = 0.35;
+    }
+  }
+
+  toggle() {
+    this.setVisible(!this._visible);
+    return this._visible;
   }
 
   _createDOM() {
@@ -37,6 +64,7 @@ export class PerfHUD {
       'pointer-events: none;',
       'user-select: none;',
       'min-width: 158px;',
+      'display: none;',
     ].join(' ');
     el.innerHTML = '<div>FPS: <strong>--</strong> · DC: <strong>--</strong></div><div>Tris: <strong>--</strong> · Mode: <strong>地面</strong></div>';
     this.container.appendChild(el);
@@ -81,6 +109,10 @@ export class PerfHUD {
   }
 
   dispose() {
+    if (typeof window !== 'undefined' && this._onKeyDown) {
+      window.removeEventListener('keydown', this._onKeyDown);
+      this._onKeyDown = null;
+    }
     if (this.el && this.el.parentNode) {
       this.el.parentNode.removeChild(this.el);
     }

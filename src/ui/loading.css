@@ -1,0 +1,822 @@
+/* ==========================================================================
+   GTA V 电影级开屏与转场系统 - 刚子城市骑行 3D (成都篇)
+   ========================================================================== */
+
+body.gta-loading .hud-panel,
+body.gta-loading .status-toast,
+body.gta-loading .score-panel,
+body.gta-loading .controls-bar,
+body.gta-loading .action-buttons,
+body.gta-loading .interact-prompt,
+body.gta-loading .vsu-hud,
+body.gta-loading .city-minimap-radar,
+body.gta-loading .perf-hud {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transform: translateY(12px);
+}
+
+.hud-panel,
+.score-panel,
+.controls-bar,
+.action-buttons,
+.vsu-hud,
+.city-minimap-radar,
+.perf-hud {
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body:not(.gta-loading) .hud-panel,
+body:not(.gta-loading) .vsu-hud {
+  transition-delay: 0.08s;
+}
+
+body:not(.gta-loading) .score-panel,
+body:not(.gta-loading) .perf-hud {
+  transition-delay: 0.16s;
+}
+
+body:not(.gta-loading) .controls-bar:not(.is-collapsed) {
+  transition-delay: 0.24s;
+}
+
+body:not(.gta-loading) .action-buttons,
+body:not(.gta-loading) .city-minimap-radar {
+  transition-delay: 0.32s;
+}
+
+/* 全屏加载舞台 */
+.gta-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: #07090e;
+  color: #f8fafc;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  opacity: 1;
+  transition: opacity 0.55s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.gta-loader.is-ready {
+  cursor: pointer;
+}
+
+.gta-loader.is-exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 上下 18px 电影遮幅黑边 */
+.gta-letterbox-top,
+.gta-letterbox-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  background: #05070b;
+  z-index: 5;
+  pointer-events: none;
+  transition: transform 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.gta-letterbox-top {
+  top: 0;
+}
+
+.gta-letterbox-bottom {
+  bottom: 0;
+}
+
+.gta-loader.is-exiting .gta-letterbox-top {
+  transform: translateY(-100%);
+}
+
+.gta-loader.is-exiting .gta-letterbox-bottom {
+  transform: translateY(100%);
+}
+
+/* 背景轮播层（承载 2.5D 鼠标微视差） */
+.gta-slides {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  transform: translate3d(var(--px, 0px), var(--py, 0px), 0) scale(1.04);
+  will-change: transform;
+}
+
+.gta-slide {
+  position: absolute;
+  inset: -4%;
+  opacity: 0;
+  transition: opacity 0.72s ease-in-out;
+  will-change: opacity, transform;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.gta-slide.is-active {
+  opacity: 1;
+}
+
+/* 无外部图时的兜底渐变 */
+.gta-slide[data-theme="chunxi"] {
+  background-image:
+    radial-gradient(circle at 72% 30%, rgba(251, 191, 36, 0.34), transparent 46%),
+    linear-gradient(125deg, #1b2a4a 0%, #2d5f7c 45%, #e79c4c 100%);
+}
+
+.gta-slide[data-theme="kuanzhai"] {
+  background-image:
+    radial-gradient(circle at 30% 35%, rgba(239, 68, 68, 0.38), transparent 48%),
+    linear-gradient(130deg, #1c1218 0%, #5c2426 52%, #d97736 100%);
+}
+
+.gta-slide[data-theme="su7"] {
+  background-image:
+    radial-gradient(circle at 65% 28%, rgba(45, 212, 191, 0.34), transparent 45%),
+    linear-gradient(125deg, #0d1226 0%, #3b1d5a 50%, #d94670 100%);
+}
+
+.gta-slide[data-theme="whale"] {
+  background-image:
+    radial-gradient(circle at 55% 25%, rgba(251, 146, 60, 0.42), transparent 48%),
+    linear-gradient(135deg, #10253b 0%, #2e5d7a 48%, #f59e0b 100%);
+}
+
+.gta-slide-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  filter: contrast(1.04) saturate(1.06);
+}
+
+.gta-slide-img.is-loaded {
+  opacity: 1;
+}
+
+.gta-slide.is-active.kb-a {
+  animation: gtaKenBurnsA 12s ease-out forwards;
+}
+
+.gta-slide.is-active.kb-b {
+  animation: gtaKenBurnsB 12s ease-out forwards;
+}
+
+@keyframes gtaKenBurnsA {
+  0% {
+    transform: scale(1.01) translate3d(-1.2%, 0.5%, 0);
+  }
+  100% {
+    transform: scale(1.09) translate3d(1.4%, -0.7%, 0);
+  }
+}
+
+@keyframes gtaKenBurnsB {
+  0% {
+    transform: scale(1.09) translate3d(1.2%, -0.5%, 0);
+  }
+  100% {
+    transform: scale(1.01) translate3d(-1.3%, 0.7%, 0);
+  }
+}
+
+/* 方向性轻量暗角：保住插画高光和底部街景色彩，仅压暗底部边缘 22% */
+.gta-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(6, 9, 15, 0.34) 0%, rgba(6, 9, 15, 0) 20%, rgba(6, 9, 15, 0) 68%, rgba(6, 9, 15, 0.72) 100%),
+    radial-gradient(ellipse at 20% 88%, rgba(5, 7, 12, 0.62) 0%, transparent 54%);
+}
+
+/* 美漫半调网点质感层 */
+.gta-halftone {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0.055;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.9) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+
+/* 缓慢上浮的成都夕阳金光尘埃 */
+.gta-dust {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0.32;
+  background-image:
+    radial-gradient(circle at 18% 78%, rgba(251, 191, 36, 0.85) 0 1.2px, transparent 1.5px),
+    radial-gradient(circle at 42% 62%, rgba(253, 224, 71, 0.75) 0 1px, transparent 1.3px),
+    radial-gradient(circle at 68% 84%, rgba(251, 191, 36, 0.8) 0 1.4px, transparent 1.7px),
+    radial-gradient(circle at 83% 56%, rgba(255, 255, 255, 0.65) 0 1px, transparent 1.3px),
+    radial-gradient(circle at 29% 35%, rgba(251, 191, 36, 0.7) 0 1.1px, transparent 1.4px),
+    radial-gradient(circle at 57% 28%, rgba(253, 224, 71, 0.6) 0 0.9px, transparent 1.2px);
+  background-size: 360px 360px;
+  animation: gtaDustDrift 18s linear infinite;
+}
+
+@keyframes gtaDustDrift {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-24px, -90px, 0);
+  }
+}
+
+/* 切图时的干脆黑场闪切 */
+.gta-cut-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: #05070b;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.gta-cut-flash.is-flash {
+  opacity: 0.42;
+}
+
+/* 顶部栏：斜切硬边地区铭牌 + 可交互轮播切图控制 */
+.gta-topbar {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 36px 40px 0;
+  transform: translate3d(var(--ui-px, 0px), var(--ui-py, 0px), 0);
+  transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.gta-loader.is-exiting .gta-topbar {
+  opacity: 0;
+  transform: translate3d(0, -28px, 0);
+}
+
+.gta-district-tag {
+  display: inline-block;
+  padding: 8px 18px 8px 16px;
+  background: rgba(7, 10, 16, 0.88);
+  border-left: 5px solid #f59e0b;
+  box-shadow: 4px 4px 0 rgba(5, 7, 11, 0.85);
+  transform: skewX(-10deg);
+}
+
+.gta-district-inner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  transform: skewX(10deg);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.gta-district-index {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 800;
+  color: #f59e0b;
+}
+
+.gta-district-sep {
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.gta-district-en {
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.gta-district-zh {
+  font-weight: 600;
+  color: #cbd5e1;
+  text-transform: none;
+  letter-spacing: 0.03em;
+}
+
+.gta-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.gta-bgm-btn {
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  border-radius: 0;
+  padding: 5px 12px;
+  height: 26px;
+  background: rgba(7, 10, 16, 0.88);
+  color: #f8fafc;
+  cursor: pointer;
+  transform: skewX(-12deg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, opacity 0.18s ease, transform 0.18s ease;
+}
+
+.gta-bgm-btn:hover {
+  border-color: #f59e0b;
+  color: #fde047;
+  transform: skewX(-12deg) translateY(-1px);
+}
+
+.gta-bgm-btn.is-waiting {
+  border-color: rgba(245, 158, 11, 0.65);
+  animation: gtaBgmWait 2.1s ease-in-out infinite;
+}
+
+.gta-bgm-btn.is-playing {
+  border-color: #f59e0b;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.28);
+}
+
+.gta-bgm-btn.is-muted {
+  opacity: 0.58;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+@keyframes gtaBgmWait {
+  0%, 100% {
+    box-shadow: 0 0 0 rgba(245, 158, 11, 0);
+  }
+  50% {
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.45);
+  }
+}
+
+.gta-bgm-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transform: skewX(12deg);
+}
+
+.gta-bgm-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+}
+
+.gta-bgm-bars i {
+  display: block;
+  width: 2.5px;
+  height: 4px;
+  background: #f59e0b;
+  transition: height 0.2s ease;
+}
+
+.gta-bgm-btn.is-muted .gta-bgm-bars i {
+  height: 2px;
+  background: #94a3b8;
+}
+
+.gta-bgm-btn.is-playing .gta-bgm-bars i:nth-child(1) {
+  animation: gtaEqBar 0.72s ease-in-out infinite;
+}
+
+.gta-bgm-btn.is-playing .gta-bgm-bars i:nth-child(2) {
+  animation: gtaEqBar 0.56s ease-in-out 0.16s infinite;
+}
+
+.gta-bgm-btn.is-playing .gta-bgm-bars i:nth-child(3) {
+  animation: gtaEqBar 0.66s ease-in-out 0.32s infinite;
+}
+
+@keyframes gtaEqBar {
+  0%, 100% {
+    height: 3px;
+  }
+  50% {
+    height: 11px;
+  }
+}
+
+.gta-bgm-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.gta-slide-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.gta-nav-btn {
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
+  border-radius: 0;
+  background: rgba(7, 10, 16, 0.86);
+  color: #f8fafc;
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transform: skewX(-12deg);
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.gta-nav-btn:hover {
+  background: #f59e0b;
+  border-color: #f59e0b;
+  color: #07090e;
+  transform: skewX(-12deg) translateY(-1px);
+}
+
+.gta-slide-dots {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.gta-slide-dot {
+  width: 24px;
+  height: 5px;
+  border: 0;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.32);
+  cursor: pointer;
+  transform: skewX(-18deg);
+  transition: background 0.25s ease, width 0.25s ease, box-shadow 0.25s ease;
+}
+
+.gta-slide-dot:hover {
+  background: rgba(255, 255, 255, 0.65);
+  transform: skewX(-18deg);
+}
+
+.gta-slide-dot.is-active {
+  width: 42px;
+  background: #f59e0b;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.78);
+}
+
+/* 底部主视觉区 */
+.gta-footer {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 32px;
+  padding: 0 40px 38px;
+  transform: translate3d(var(--ui-px, 0px), var(--ui-py, 0px), 0);
+}
+
+.gta-brand-block {
+  max-width: 540px;
+  transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.gta-loader.is-exiting .gta-brand-block {
+  opacity: 0;
+  transform: translate3d(-44px, 24px, 0);
+}
+
+.gta-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: #fde047;
+  margin-bottom: 4px;
+  text-shadow: 2px 2px 0 #07090e, 0 4px 14px rgba(0, 0, 0, 0.85);
+}
+
+.gta-title {
+  font-family: "Impact", "Arial Black", "Helvetica Neue", "PingFang SC", sans-serif;
+  font-size: clamp(42px, 6vw, 76px);
+  font-weight: 900;
+  font-style: italic;
+  line-height: 0.94;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  text-transform: uppercase;
+  text-shadow:
+    4px 4px 0 #07090e,
+    -1.5px -1.5px 0 #07090e,
+    1.5px -1.5px 0 #07090e,
+    -1.5px 1.5px 0 #07090e,
+    0 12px 26px rgba(0, 0, 0, 0.75);
+  margin-bottom: 10px;
+}
+
+.gta-edition-badge {
+  display: inline-block;
+  padding: 4px 14px;
+  background: #f59e0b;
+  color: #07090e;
+  font-size: 13px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  transform: skewX(-10deg);
+  box-shadow: 3px 3px 0 #07090e;
+  margin-bottom: 14px;
+}
+
+.gta-edition-badge span {
+  display: inline-block;
+  transform: skewX(10deg);
+}
+
+.gta-tip-row {
+  padding-left: 12px;
+  border-left: 3px solid #f59e0b;
+}
+
+.gta-tip-text {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.48;
+  color: #f1f5f9;
+  text-shadow: 1.5px 1.5px 0 rgba(5, 7, 11, 0.92), 0 2px 10px rgba(0, 0, 0, 0.85);
+  transition: opacity 0.3s ease;
+}
+
+/* 右下角状态区：Loading 极简环 <-> Ready 高对比空降开关 */
+.gta-status-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 250px;
+  transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.gta-loader.is-exiting .gta-status-block {
+  opacity: 0;
+  transform: translate3d(44px, 24px, 0);
+}
+
+.gta-loading-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.gta-loader.is-ready .gta-loading-state {
+  display: none;
+}
+
+.gta-stage-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+  text-shadow: 1.5px 1.5px 0 #07090e, 0 2px 10px rgba(0, 0, 0, 0.85);
+  letter-spacing: 0.03em;
+}
+
+.gta-percent {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 15px;
+  font-weight: 800;
+  color: #fbbf24;
+  min-width: 44px;
+  text-align: right;
+  text-shadow: 1.5px 1.5px 0 #07090e;
+}
+
+.gta-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.22);
+  border-top-color: #ffffff;
+  border-right-color: #f59e0b;
+  animation: gtaSpin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes gtaSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.gta-ready-state {
+  display: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.gta-loader.is-ready .gta-ready-state {
+  display: flex;
+  animation: gtaReadyPop 0.36s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes gtaReadyPop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.gta-dive-btn {
+  border: 0;
+  border-radius: 0;
+  padding: 12px 24px;
+  background: #f59e0b;
+  color: #07090e;
+  cursor: pointer;
+  transform: skewX(-10deg);
+  box-shadow: 4px 4px 0 #07090e, 0 0 24px rgba(245, 158, 11, 0.45);
+  animation: gtaDivePulse 2.1s ease-in-out infinite;
+  transition: background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.gta-dive-btn:hover {
+  background: #fbbf24;
+  transform: skewX(-10deg) translateY(-2px);
+  box-shadow: 5px 6px 0 #07090e, 0 0 32px rgba(251, 191, 36, 0.72);
+}
+
+.gta-dive-btn:active {
+  transform: skewX(-10deg) translateY(1px);
+  box-shadow: 2px 2px 0 #07090e;
+}
+
+@keyframes gtaDivePulse {
+  0%, 100% {
+    box-shadow: 4px 4px 0 #07090e, 0 0 18px rgba(245, 158, 11, 0.38);
+  }
+  50% {
+    box-shadow: 4px 4px 0 #07090e, 0 0 34px rgba(251, 191, 36, 0.78);
+  }
+}
+
+.gta-dive-btn-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  transform: skewX(10deg);
+}
+
+.gta-dive-btn-label {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.gta-dive-btn-key {
+  padding: 3px 8px;
+  background: #07090e;
+  color: #fde047;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.gta-ready-hint {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(241, 245, 249, 0.82);
+  text-shadow: 1.5px 1.5px 0 #07090e;
+  letter-spacing: 0.05em;
+}
+
+/* 三段云端俯冲切换时的云雾白闪冲切层 */
+.gta-dive-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  pointer-events: none;
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.36) 0%, rgba(226, 232, 240, 0.18) 45%, rgba(7, 10, 18, 0.42) 100%);
+  opacity: 0;
+  transform: scale(1);
+  transition: opacity 0.2s ease-out, transform 0.22s ease-out;
+}
+
+.gta-dive-flash.is-pulse {
+  opacity: 1;
+  transform: scale(1.06);
+}
+
+/* 落地后右上方片区揭幕水印 */
+.gta-arrival-banner {
+  position: fixed;
+  top: 22%;
+  right: 48px;
+  z-index: 9000;
+  pointer-events: none;
+  text-align: right;
+  opacity: 0;
+  transform: translate3d(24px, 0, 0);
+  transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1), transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gta-arrival-banner.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.gta-arrival-banner.is-leaving {
+  opacity: 0;
+  transform: translate3d(0, -16px, 0);
+}
+
+.gta-arrival-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.3em;
+  color: #fde047;
+  text-shadow: 2px 2px 0 #07090e;
+  margin-bottom: 2px;
+}
+
+.gta-arrival-title {
+  font-family: "Impact", "Arial Black", "Helvetica Neue", "PingFang SC", sans-serif;
+  font-size: clamp(28px, 3.6vw, 44px);
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+  text-shadow: 3px 3px 0 #07090e, 0 8px 24px rgba(0, 0, 0, 0.72);
+}
+
+.gta-arrival-line {
+  width: 100%;
+  height: 4px;
+  margin-top: 6px;
+  background: linear-gradient(90deg, transparent 0%, #f59e0b 45%, #fde047 100%);
+  transform: scaleX(0);
+  transform-origin: right center;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+}
+
+.gta-arrival-banner.is-visible .gta-arrival-line {
+  transform: scaleX(1);
+}
+
+@media (max-width: 720px) {
+  .gta-letterbox-top,
+  .gta-letterbox-bottom {
+    height: 10px;
+  }
+  .gta-topbar {
+    padding: 20px 18px 0;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .gta-district-zh {
+    display: none;
+  }
+  .gta-topbar-right {
+    gap: 8px;
+  }
+  .gta-bgm-label {
+    font-size: 10px;
+  }
+  .gta-footer {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 0 18px 24px;
+    gap: 16px;
+  }
+  .gta-status-block,
+  .gta-ready-state {
+    align-items: flex-start;
+  }
+  .gta-arrival-banner {
+    top: auto;
+    bottom: 28%;
+    right: 20px;
+  }
+}

@@ -152,7 +152,7 @@ export class CityMinimap {
     const wrapper = document.createElement('div');
     wrapper.className = 'city-minimap-radar';
 
-    const verticalPos = this.position === 'top-right' ? 'top: 112px;' : 'bottom: 84px;';
+    const verticalPos = this.position === 'top-right' ? 'top: 112px;' : 'bottom: 68px;';
     wrapper.style.cssText = [
       'position: fixed;',
       verticalPos,

@@ -231,6 +231,7 @@ export class VehicleShopUI {
       else if (btn.dataset.act === 'equip') this.onEquip?.(veh.id, veh);
     };
     this._onKeyDown = (e) => {
+      if (document.body.classList.contains('gta-loading')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;

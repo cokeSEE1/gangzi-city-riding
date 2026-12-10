@@ -25,6 +25,11 @@ import { GameFeelFX } from './systems/GameFeelFX.js';
 import { FEATURE_FLAGS, WORLD_CONFIG } from './config/world.config.js';
 import { SpatialHashGrid } from './world/SpatialHashGrid.js';
 import { PerfHUD } from './systems/PerfHUD.js';
+import { GtaLoadingScreen } from './ui/LoadingScreen.js';
+import { LoadingBgm } from './systems/LoadingBgm.js';
+import { WorldAudioSystem } from './systems/WorldAudioSystem.js';
+import { VehicleAudioEngine } from './systems/VehicleAudioEngine.js';
+import { VehicleFeedbackRouter } from './systems/VehicleFeedbackRouter.js';
 
 const app = document.getElementById('app');
 const statusBanner = document.getElementById('status-banner');
@@ -39,6 +44,19 @@ const btnCamMode = document.getElementById('btn-cam-mode');
 const btnReset = document.getElementById('btn-reset');
 const btnMute = document.getElementById('btn-mute');
 const btnTime = document.getElementById('btn-time');
+const btnHelp = document.getElementById('btn-help');
+const controlsDrawer = document.getElementById('controls-drawer');
+
+let statusToastTimer = null;
+function setHelpOpen(open) {
+  if (!controlsDrawer) return;
+  const next = Boolean(open);
+  controlsDrawer.classList.toggle('is-collapsed', !next);
+  if (btnHelp) {
+    btnHelp.classList.toggle('active', next);
+    btnHelp.setAttribute('aria-expanded', String(next));
+  }
+}
 
 if (!FEATURE_FLAGS.enableFish && !FEATURE_FLAGS.enableDelivery) {
   document.querySelector('.score-panel')?.classList.add('hidden');
@@ -54,9 +72,100 @@ const camera = new THREE.PerspectiveCamera(
   BASE_FOV,
   window.innerWidth / window.innerHeight,
   0.1,
-  WORLD_CONFIG.camera.groundFar
+  WORLD_CONFIG.camera.aerialFar
 );
-camera.position.set(2.2, 1.85, 3.6);
+camera.position.set(0, 205, 78);
+camera.lookAt(0, 0, 0);
+
+// GTA V 风格加载界面 + 三段式云端俯冲入场镜头状态
+const gtaIntro = {
+  phase: 'loading', // 'loading' | 'diving' | 'done'
+  elapsed: 0,
+  lastStep: -1,
+  diveFovPulse: 0,
+  diveStartPos: new THREE.Vector3(0, 205, 78),
+};
+
+const worldAudio = new WorldAudioSystem();
+const loadingBgm = new LoadingBgm({ getAudioContext: () => worldAudio.getContext() });
+
+function _scheduleGtaDiveSound(ctx, stepIdx) {
+  const now = ctx.currentTime;
+  const dest = worldAudio.getBus('sfx') || ctx.destination;
+
+  // 1. 低频沉重冲击（Sub-bass sweep）
+  const osc = ctx.createOscillator();
+  const subGain = ctx.createGain();
+  osc.type = 'sine';
+  const startFreq = stepIdx === 0 ? 110 : stepIdx === 1 ? 92 : 78;
+  const endFreq = stepIdx === 0 ? 44 : stepIdx === 1 ? 38 : 32;
+  osc.frequency.setValueAtTime(startFreq, now);
+  osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.28);
+  subGain.gain.setValueAtTime(0.001, now);
+  subGain.gain.linearRampToValueAtTime(0.26, now + 0.015);
+  subGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
+  osc.connect(subGain).connect(dest);
+  osc.start(now);
+  osc.stop(now + 0.36);
+
+  // 2. 穿云低通气流噪点（Whoosh）
+  const dur = 0.22;
+  const bufLen = Math.floor(ctx.sampleRate * dur);
+  const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < bufLen; i++) {
+    data[i] = (Math.random() * 2 - 1) * (1 - i / bufLen);
+  }
+  const noise = ctx.createBufferSource();
+  noise.buffer = buf;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(420, now);
+  filter.frequency.exponentialRampToValueAtTime(160, now + dur);
+  const noiseGain = ctx.createGain();
+  noiseGain.gain.setValueAtTime(0.001, now);
+  noiseGain.gain.linearRampToValueAtTime(0.085, now + 0.025);
+  noiseGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+  noise.connect(filter).connect(noiseGain).connect(dest);
+  noise.start(now);
+  noise.stop(now + dur + 0.02);
+}
+
+function playGtaDiveThump(stepIdx = 0) {
+  try {
+    if (sfx?.muted || loadingBgm?.muted || worldAudio?.muted) return;
+    const ctx = worldAudio.getContext();
+    if (!ctx) return;
+    if (ctx.state === 'running') {
+      _scheduleGtaDiveSound(ctx, stepIdx);
+    } else {
+      ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === 'running' && !sfx?.muted && !loadingBgm?.muted) {
+            _scheduleGtaDiveSound(ctx, stepIdx);
+          }
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // 忽略未解锁音频时的静默失败
+  }
+}
+
+const gtaLoading = new GtaLoadingScreen({
+  minDisplayMs: 1200,
+  bgm: loadingBgm,
+  onReadyToDive: () => {
+    gtaIntro.phase = 'diving';
+    gtaIntro.elapsed = 0;
+    gtaIntro.lastStep = -1;
+    gtaIntro.diveFovPulse = 7;
+    gtaIntro.diveStartPos.copy(camera.position);
+    gtaLoading.triggerDiveFlash();
+    playGtaDiveThump(0);
+  },
+});
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -156,6 +265,10 @@ function applyBicycleTheme(bike, spec) {
   const topSpeed = spec.maxSpeed ?? 15.5;
   bike.maxNormalSpeed = Math.max(9.5, topSpeed * 0.78);
   bike.maxSprintSpeed = topSpeed;
+  const accelBase = spec.accel ?? 11.8;
+  bike.accelNormal = accelBase;
+  bike.accelBoost = accelBase * 1.35;
+  bike.jumpVelocity = spec.id === 'bike_mtb' ? 9.1 : 7.8;
 }
 
 function applyScooterTheme(scooter, spec) {
@@ -170,6 +283,9 @@ function applyScooterTheme(scooter, spec) {
   const topSpeed = spec.maxSpeed ?? 22.5;
   scooter.maxNormalSpeed = Math.max(13.5, topSpeed * 0.78);
   scooter.maxSprintSpeed = topSpeed;
+  const accelBase = spec.accel ?? 16.5;
+  scooter.accelNormal = accelBase;
+  scooter.accelBoost = accelBase * 1.33;
 }
 
 // 1. 路边共享单车（中心广场停放区：左侧哈啰蓝、右侧美团黄，¥1.5/小时 · ¥4.5封顶）
@@ -200,22 +316,30 @@ ownedCar.setVisible(false);
 
 const fishManager = FEATURE_FLAGS.enableFish ? new FishManager(scene, world.colliders, world.fishSpots) : null;
 const perfHUD = FEATURE_FLAGS.enablePerfHUD ? new PerfHUD(document.body) : null;
-const sfx = new SoundFX();
+if (perfHUD?.el && (FEATURE_FLAGS.enableFish || FEATURE_FLAGS.enableDelivery)) {
+  perfHUD.el.style.top = '108px';
+}
+let lastPromptHtml = '';
+let lastPromptVisible = false;
+const sfx = new SoundFX({ worldAudio });
+const vehicleAudio = new VehicleAudioEngine({ worldAudio, sfx });
 const particles = new ParticleSystem(scene, 160);
 const feelFX = new GameFeelFX(scene, camera, document.body);
+const vehicleFeedback = new VehicleFeedbackRouter({ vehicleAudio, sfx, feelFX, particles });
 const minimap = new CityMinimap(document.body, {
   bounds: world.bounds,
   world,
   brandStores: brandStores ? brandStores.stores : [],
   vehicleShop: VEHICLE_SHOP_CONFIG,
-  size: 162,
+  size: 138,
   position: 'bottom-right'
 });
 
 const cityInteractions = new CityInteractions(scene, world.interactions, {
-  onBusHonk: (_idx, busPos) => {
+  onBusHonk: (_idx, busPos, vehicle) => {
     sfx.playBusHonk();
-    feelFX.popText(busPos, '🚌 滴滴~ 礼让刚子!', 'mint');
+    const label = vehicle?.kind === 'car' ? '🚗 滴滴~ 礼让刚子!' : '🚌 滴滴~ 礼让刚子!';
+    feelFX.popText(busPos, label, 'mint');
   },
   onPigeonsScatter: (fountainPos) => {
     sfx.playPigeonFlap();
@@ -227,6 +351,10 @@ const cityInteractions = new CityInteractions(scene, world.interactions, {
     }
   }
 });
+
+if (typeof window !== 'undefined') {
+  window.__chengduTrafficStats = () => world.getTrafficStats?.() || null;
+}
 
 let deliveryBonusScore = 0;
 function syncTotalScore() {
@@ -247,6 +375,31 @@ function getActiveOwnedVehicle() {
   if (activeOwnedSpec.category === 'scooter') return ownedScooter;
   if (activeOwnedSpec.category === 'car') return ownedCar;
   return null;
+}
+
+function getVehicleTelemetryMeta() {
+  if (mountedKey === 'whale_plane') {
+    return { vehicleCategory: 'plane', vehicleId: 'whale_plane', vehicleStyle: 'aircraft' };
+  }
+  if (mountedKey === 'owned' && activeOwnedSpec) {
+    return {
+      vehicleCategory: activeOwnedSpec.category === 'bicycle' ? 'bicycle' : activeOwnedSpec.category,
+      vehicleId: activeOwnedSpec.id || '',
+      vehicleStyle: activeOwnedSpec.style || 'micro',
+    };
+  }
+  if (mountedKey === 'shared_meituan' || mountedKey === 'shared_hellobike') {
+    return { vehicleCategory: 'bicycle', vehicleId: mountedKey, vehicleStyle: 'shared' };
+  }
+  if (mountedKey === 'showroom' && activeShowroomDisplay?.spec) {
+    const sp = activeShowroomDisplay.spec;
+    return {
+      vehicleCategory: sp.category === 'bicycle' ? 'bicycle' : sp.category,
+      vehicleId: sp.id || '',
+      vehicleStyle: sp.style || 'micro',
+    };
+  }
+  return { vehicleCategory: null, vehicleId: '', vehicleStyle: '' };
 }
 
 function getActiveVehicle() {
@@ -324,6 +477,7 @@ function dismountCurrentVehicle(silent = false) {
   const wasShowroom = mountedKey === 'showroom';
   const prevDisplay = activeShowroomDisplay;
   const prevLabel = getMountedLabel();
+  const prevMeta = getVehicleTelemetryMeta();
 
   activeV.dismountCat(catModelRef, scene, world.getGroundHeight);
   if (wasShowroom && prevDisplay) {
@@ -346,7 +500,8 @@ function dismountCurrentVehicle(silent = false) {
   }
 
   if (!silent) {
-    sfx.playLand();
+    vehicleAudio.onDismount(prevMeta.vehicleCategory || 'bicycle');
+    vehicleFeedback.reset();
     particles.emitDust(catModelRef.position, 6);
     if (wasShowroom && prevDisplay) {
       const owned = economy.isOwned(prevDisplay.spec.id);
@@ -412,6 +567,7 @@ function handleAcquireOrEquip(vehicleId, isBuy, { fromShowroom = false } = {}) {
     // 如果是在车行内/展车旁买的，直接让刚子坐上新车在室外提车区开走！
     if (nearOrInShop && catModelRef && v.mountCat(catModelRef)) {
       mountedKey = 'owned';
+      vehicleAudio.onMount(spec.category === 'bicycle' ? 'bicycle' : spec.category, spec.id);
     }
     const vp = v.getPosition();
     particles.emitSparkle(new THREE.Vector3(vp.x, 1.0, vp.z), 28);
@@ -522,9 +678,10 @@ let livingRig = null;
 let wasCatJumping = false;
 let wasCatColliding = false;
 let dustTimer = 0;
-let shakeTime = 0;
 let cameraMode = 'follow';
 let modelCenterY = 0.62;
+let camRoll = 0;
+const camShakeApplied = new THREE.Vector3();
 
 const followOffsetWalk = new THREE.Vector3(0, 2.5, 4.6);
 const followOffsetShowroom = new THREE.Vector3(0, 2.15, 3.7);
@@ -640,8 +797,23 @@ function findNearestVehicleCandidate(pos) {
 
 function setStatus(text, isError = false) {
   if (!statusBanner) return;
+  if (statusToastTimer) {
+    clearTimeout(statusToastTimer);
+    statusToastTimer = null;
+  }
   statusBanner.textContent = text;
   statusBanner.classList.toggle('error', isError);
+  if (document.body.classList.contains('gta-loading') && !isError) {
+    statusBanner.classList.remove('is-visible');
+    return;
+  }
+  statusBanner.classList.add('is-visible');
+  if (!isError) {
+    statusToastTimer = window.setTimeout(() => {
+      statusBanner.classList.remove('is-visible');
+      statusToastTimer = null;
+    }, 3400);
+  }
 }
 
 function toggleTimeOfDay() {
@@ -800,11 +972,13 @@ loader.load(
             ? `刚子兜里只有 ¥${economy.balance.toFixed(1)}！先骑共享单车送外卖挣钱，再去西北角 4S 展厅进店逛车试坐、买了直接提车！`
             : `刚子兜里只有 ¥${economy.balance.toFixed(1)}！去西北角【刚子超级车行 4S】可以进店试坐全部 9 款实车！`
     );
+    gtaLoading.markCatReady();
   },
   undefined,
   (err) => {
     console.error('加载 GLB 模型失败:', err);
     setStatus('模型加载失败：请确认 public/models/gangzi-cat.glb 已生成', true);
+    gtaLoading.markCatReady();
   }
 );
 
@@ -860,7 +1034,7 @@ function switchInspectView(label, localOffset) {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (shopUI.isOpen()) return;
+  if (gtaIntro.phase !== 'done' || shopUI.isOpen()) return;
   activeKeys.add(e.code);
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
     e.preventDefault();
@@ -897,7 +1071,8 @@ window.addEventListener('keydown', (e) => {
         }
         if (cand.vehicle.mountCat(catModelRef)) {
           mountedKey = cand.key;
-          sfx.playMount();
+          const meta = getVehicleTelemetryMeta();
+          vehicleAudio.onMount(meta.vehicleCategory, meta.vehicleId);
           particles.emitDust(cand.vehicle.getPosition(), 8);
           if (livingRig) livingRig.triggerReaction('bell');
           if (cand.key === 'whale_plane') {
@@ -941,19 +1116,13 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.code === 'KeyF') {
-    const pos = getActiveActorPos();
     const activeV = getActiveVehicle();
-    const isMotor =
-      (mountedKey === 'owned' && (activeOwnedSpec?.category === 'scooter' || activeOwnedSpec?.category === 'car')) ||
-      (mountedKey === 'showroom' && (activeShowroomDisplay?.spec.category === 'scooter' || activeShowroomDisplay?.spec.category === 'car'));
-    if (mountedKey === 'whale_plane') {
-      whalePlane.ringBell();
-      sfx.playRampWhoosh();
-    } else if (isMotor) {
-      activeV?.ringBell?.();
-      sfx.playScooterHorn();
+    const meta = getVehicleTelemetryMeta();
+    if (activeV && meta.vehicleCategory) {
+      activeV.ringBell?.();
+      vehicleAudio.playHorn(meta.vehicleCategory, meta.vehicleStyle);
     } else {
-      (activeV || sharedMeituanBike).ringBell();
+      sharedMeituanBike.ringBell();
       sfx.playBell();
     }
     if (livingRig) livingRig.triggerReaction('bell');
@@ -973,6 +1142,14 @@ window.addEventListener('keydown', (e) => {
     }
   }
 
+  if (e.code === 'KeyH' && controlsDrawer) {
+    setHelpOpen(controlsDrawer.classList.contains('is-collapsed'));
+  }
+
+  if (e.code === 'Escape' && controlsDrawer && !controlsDrawer.classList.contains('is-collapsed')) {
+    setHelpOpen(false);
+  }
+
   if (e.code === 'KeyT') {
     toggleTimeOfDay();
   }
@@ -986,7 +1163,7 @@ window.addEventListener('keydown', (e) => {
     cameraMode = 'follow';
     controls.enabled = false;
     if (btnCamMode) {
-      btnCamMode.textContent = '第三人称跟随';
+      btnCamMode.textContent = '第三人称';
       btnCamMode.classList.add('active');
     }
     setStatus(mountedKey ? `${getMountedLabel()}跟随视角` : '城市漫步跟随视角');
@@ -1008,7 +1185,7 @@ if (btnCamMode) {
     } else {
       cameraMode = 'follow';
       controls.enabled = false;
-      btnCamMode.textContent = '第三人称跟随';
+      btnCamMode.textContent = '第三人称';
       btnCamMode.classList.add('active');
     }
   });
@@ -1023,7 +1200,25 @@ if (btnMute) {
   btnMute.addEventListener('click', () => {
     muted = !muted;
     sfx.setMuted(muted);
-    btnMute.textContent = muted ? '音效: 关' : '音效: 开';
+    loadingBgm.setMuted(muted);
+    worldAudio.setMuted(muted);
+    vehicleAudio.setMuted(muted);
+    btnMute.textContent = muted ? '🔇' : '🔊';
+    btnMute.setAttribute('aria-pressed', String(muted));
+  });
+}
+
+if (btnHelp && controlsDrawer) {
+  btnHelp.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setHelpOpen(controlsDrawer.classList.contains('is-collapsed'));
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (controlsDrawer.classList.contains('is-collapsed')) return;
+    const target = e.target;
+    if (target instanceof Node && !controlsDrawer.contains(target) && !btnHelp.contains(target)) {
+      setHelpOpen(false);
+    }
   });
 }
 
@@ -1053,11 +1248,17 @@ if (btnReset) {
 const clock = new THREE.Clock();
 let lastSpeedRatio = 0;
 let lastAirborne = false;
+let lastIsBoosting = false;
 
 function animate() {
   requestAnimationFrame(animate);
   const rawDt = Math.min(clock.getDelta(), 0.05);
-  const { simDt: dt, fovDelta } = feelFX.update(rawDt, lastSpeedRatio, lastAirborne);
+  const { simDt: dt, fovDelta, shakeOffset, shakeRoll } = feelFX.update(
+    rawDt,
+    lastSpeedRatio,
+    lastAirborne,
+    lastIsBoosting,
+  );
 
   const frameActorPos = catModelRef ? getActiveActorPos() : null;
   const actorAltitude =
@@ -1066,7 +1267,8 @@ function animate() {
       : frameActorPos
         ? frameActorPos.y
         : 0;
-  const isAerial = actorAltitude >= WORLD_CONFIG.camera.aerialAltitudeThreshold;
+  const isIntroHigh = gtaIntro.phase === 'loading' || (gtaIntro.phase === 'diving' && gtaIntro.elapsed < 1.35);
+  const isAerial = isIntroHigh || actorAltitude >= WORLD_CONFIG.camera.aerialAltitudeThreshold;
 
   if (typeof world.update === 'function') {
     world.update(dt, frameActorPos, { isAerial });
@@ -1081,12 +1283,13 @@ function animate() {
     showroomDriveWarnCooldown = Math.max(0, showroomDriveWarnCooldown - rawDt);
   }
 
-  const keysForSim = shopUI.isOpen() ? EMPTY_KEYS : activeKeys;
+  const keysForSim = gtaIntro.phase !== 'done' || shopUI.isOpen() ? EMPTY_KEYS : activeKeys;
   let currentSpeed = 0;
   let speedRatio = 0;
   let steerAngle = 0;
   let actorJumping = false;
   let walkGaitSync = null;
+  let lastVehicleState = null;
 
   if (catModelRef && controller) {
     // 共享单车实时计费
@@ -1127,7 +1330,7 @@ function animate() {
         showroomDriveWarnCooldown = 1.2;
         activeShowroomDisplay.vehicle.ringBell?.();
         if (activeShowroomDisplay.spec.category === 'bicycle') sfx.playBell();
-        else sfx.playScooterHorn();
+        else vehicleAudio.playShowroomRev(activeShowroomDisplay.spec.style);
         const hp = activeShowroomDisplay.homePos;
         feelFX.popText(
           new THREE.Vector3(hp.x, 1.9, hp.z),
@@ -1159,13 +1362,13 @@ function animate() {
       if (statPos) {
         statPos.textContent = `X: ${activeShowroomDisplay.homePos.x.toFixed(1)} · Z: ${activeShowroomDisplay.homePos.z.toFixed(1)}`;
       }
-      if (statSpeed) statSpeed.textContent = '0.0 m/s';
+      if (statSpeed) statSpeed.textContent = '0 km/h';
       if (statState) statState.textContent = '展厅试坐中';
     } else if (currentActiveV) {
       for (const v of allDrivableVehicles) {
         if (v !== currentActiveV && v.group.visible) {
           const vp = v.getPosition();
-          v.update(dt, { isMounted: false, keys: keysForSim, colliders: spatialGrid.query(vp.x, vp.z, 6), ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
+          v.update(dt, { isMounted: false, keys: EMPTY_KEYS, colliders: spatialGrid.query(vp.x, vp.z, 6), ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
         }
       }
 
@@ -1185,52 +1388,23 @@ function animate() {
         catModel: catModelRef,
         getGroundHeight: world.getGroundHeight
       });
+      lastVehicleState = vState;
       currentSpeed = Math.abs(vState.speed || 0);
       speedRatio = vState.speedRatio ?? THREE.MathUtils.clamp(currentSpeed / 18.0, 0, 1);
       steerAngle = currentActiveV.steerAngle || 0;
       actorJumping = Boolean(vState.isJumping);
 
-      if (vState.tookOff) {
-        sfx.playRampWhoosh();
-        feelFX.popText(currentActiveV.getPosition(), '🐳 鲸鱼起飞!', 'mint');
-        if (livingRig) livingRig.triggerReaction('fish');
-      }
-      if (vState.rampJumped) {
-        sfx.playJump();
-        sfx.playRampWhoosh();
-        feelFX.triggerRampJump();
-        feelFX.popText(currentActiveV.getPosition(), '🚀 完美起飞!', 'gold');
-        particles.emitSparkle(currentActiveV.getPosition(), 12);
-        if (livingRig) livingRig.triggerReaction('fish');
-      }
-      if (vState.bumped) {
-        sfx.playBump();
-        shakeTime = 0.14;
-        if (livingRig) livingRig.triggerReaction('bump');
-      }
-      if (vState.justLanded) {
-        sfx.playLand();
-        shakeTime = Math.max(shakeTime, 0.08);
-        particles.emitDust(currentActiveV.getPosition(), 10);
-      }
-
-      if (vState.isDrifting && !vState.isJumping) {
-        feelFX.emitSkid(currentActiveV.getPosition(), currentActiveV.getRotationY());
-      }
-
-      if (mountedKey !== 'whale_plane' && (vState.isDrifting || currentSpeed > 8.5) && !vState.isJumping) {
-        dustTimer += dt;
-        const interval = vState.isDrifting ? 0.04 : 0.08;
-        if (dustTimer >= interval) {
-          dustTimer = 0;
-          const bp = currentActiveV.getPosition();
-          dustPos.set(bp.x, bp.y + 0.08, bp.z);
-          particles.emitDust(dustPos, vState.isDrifting ? 4 : 2);
-        }
-      }
+      const activeMeta = getVehicleTelemetryMeta();
+      vehicleFeedback.handle(vState, {
+        ...activeMeta,
+        vehicle: currentActiveV,
+        mountedKey,
+        rawDt,
+        livingRig,
+      });
 
       if (statPos) statPos.textContent = `X: ${vState.x.toFixed(1)} · Z: ${vState.z.toFixed(1)}`;
-      if (statSpeed) statSpeed.textContent = `${currentSpeed.toFixed(1)} m/s`;
+      if (statSpeed) statSpeed.textContent = `${Math.round(currentSpeed * 3.6)} km/h`;
       if (statState) {
         const prefix = getMountedLabel();
         if (mountedKey === 'whale_plane') {
@@ -1247,7 +1421,7 @@ function animate() {
               : vState.isDrifting
                 ? `${prefix}漂移`
                 : currentSpeed > 0.3
-                  ? `${prefix}送餐`
+                  ? `${prefix}${FEATURE_FLAGS.enableDelivery ? '送餐' : '疾驰'}`
                   : `${prefix}待机`;
         }
       }
@@ -1255,7 +1429,7 @@ function animate() {
       for (const v of allDrivableVehicles) {
         if (v.group.visible) {
           const vp = v.getPosition();
-          v.update(dt, { isMounted: false, keys: keysForSim, colliders: spatialGrid.query(vp.x, vp.z, 6), ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
+          v.update(dt, { isMounted: false, keys: EMPTY_KEYS, colliders: spatialGrid.query(vp.x, vp.z, 6), ramps: world.ramps || [], bounds: world.bounds, catModel: null, getGroundHeight: world.getGroundHeight });
         }
       }
 
@@ -1280,7 +1454,7 @@ function animate() {
 
       if (controller.isColliding && !wasCatColliding && currentSpeed > 1.2) {
         sfx.playBump();
-        shakeTime = 0.09;
+        feelFX.addTrauma(0.24);
         if (livingRig) livingRig.triggerReaction('bump');
       }
       wasCatColliding = controller.isColliding;
@@ -1294,7 +1468,7 @@ function animate() {
       }
 
       if (statPos) statPos.textContent = `X: ${st.x.toFixed(1)} · Z: ${st.z.toFixed(1)}`;
-      if (statSpeed) statSpeed.textContent = `${st.speed.toFixed(1)} m/s`;
+      if (statSpeed) statSpeed.textContent = `${Math.round(st.speed * 3.6)} km/h`;
       if (statState) {
         const inside = vehicleShop.isInsideShowroom(catModelRef.position);
         statState.textContent = st.isJumping
@@ -1312,52 +1486,56 @@ function animate() {
     const actorPos = getActiveActorPos();
     vehicleShop.update(dt, actorPos);
     if (interactPrompt) {
+      let nextPromptHtml = '';
       if (mountedKey === 'showroom' && activeShowroomDisplay) {
         const sp = activeShowroomDisplay.spec;
         const owned = economy.isOwned(sp.id);
         const canBuy = economy.balance >= sp.price;
-        interactPrompt.innerHTML = owned
+        nextPromptHtml = owned
           ? `🪑 试坐【${sp.name}】中（不可开出展厅）· 按 <kbd>G</kbd> 直接提车开走 · 按 <kbd>E</kbd> 下车`
           : canBuy
             ? `🪑 试坐【${sp.name} · ¥${sp.price}】中（不可开出展厅）· 按 <kbd>G</kbd> 买下直接提车 · 按 <kbd>E</kbd> 下车`
             : `🪑 试坐【${sp.name} · ¥${sp.price}】中（还差 ¥${(sp.price - economy.balance).toFixed(1)}）· 按 <kbd>E</kbd> 下车`;
-        interactPrompt.classList.remove('hidden');
       } else if (!currentActiveV) {
         const nearDisplay = findNearestShowroomDisplay(catModelRef.position);
         if (nearDisplay) {
           const sp = nearDisplay.spec;
           const owned = economy.isOwned(sp.id);
           const canBuy = economy.balance >= sp.price;
-          interactPrompt.innerHTML = owned
+          nextPromptHtml = owned
             ? `✨【${sp.name} · 已拥有】按 <kbd>E</kbd> 试坐体验 · 按 <kbd>G</kbd> 直接提车开走`
             : canBuy
               ? `🏪【${sp.name} · ¥${sp.price}】按 <kbd>E</kbd> 坐上去试坐 · 按 <kbd>G</kbd> 立即购买提车`
               : `🏪【${sp.name} · ¥${sp.price}】按 <kbd>E</kbd> 坐上去试坐体验（购车还差 ¥${(sp.price - economy.balance).toFixed(1)}）`;
-          interactPrompt.classList.remove('hidden');
         } else {
           const nearCand = findNearestVehicleCandidate(catModelRef.position);
           if (nearCand) {
-            interactPrompt.innerHTML = nearCand.key === 'whale_plane'
+            nextPromptHtml = nearCand.key === 'whale_plane'
               ? `🐳 按 <kbd>E</kbd> 登上【${nearCand.name}】（免费试飞 · Space 起飞）`
               : nearCand.isShared
                 ? `按 <kbd>E</kbd> 扫码骑走【${nearCand.name}】（¥1.5/小时 · ¥4.5封顶）`
                 : `按 <kbd>E</kbd> 驾驶自有座驾【${nearCand.name}】（免费骑行）`;
-            interactPrompt.classList.remove('hidden');
-          } else {
-            interactPrompt.classList.add('hidden');
           }
         }
       } else if (mountedKey === 'whale_plane') {
         const alt = whalePlane.getAltitude().toFixed(1);
-        interactPrompt.innerHTML = `🐳 梦幻鲸鱼飞机（高度 ${alt}m）· <kbd>Space</kbd> 起飞/爬升 · <kbd>C</kbd> 下降 · <kbd>Shift</kbd> 加速 · <kbd>E</kbd> 下机`;
-        interactPrompt.classList.remove('hidden');
-      } else {
-        interactPrompt.classList.add('hidden');
+        nextPromptHtml = `🐳 梦幻鲸鱼飞机（高度 ${alt}m）· <kbd>Space</kbd> 起飞/爬升 · <kbd>C</kbd> 下降 · <kbd>Shift</kbd> 加速 · <kbd>E</kbd> 下机`;
+      }
+
+      const shouldShow = Boolean(nextPromptHtml);
+      if (shouldShow && nextPromptHtml !== lastPromptHtml) {
+        interactPrompt.innerHTML = nextPromptHtml;
+        lastPromptHtml = nextPromptHtml;
+      }
+      if (shouldShow !== lastPromptVisible) {
+        interactPrompt.classList.toggle('hidden', !shouldShow);
+        lastPromptVisible = shouldShow;
       }
     }
 
     lastSpeedRatio = speedRatio;
     lastAirborne = actorJumping && Boolean(currentActiveV) && mountedKey !== 'showroom';
+    lastIsBoosting = Boolean(lastVehicleState?.isBoosting && currentActiveV && mountedKey !== 'showroom');
 
     if (livingRig) {
       livingRig.update(dt, {
@@ -1431,14 +1609,99 @@ function animate() {
       missionTarget: deliveryState.target
     });
 
-    const targetFov = BASE_FOV + (currentActiveV && mountedKey !== 'showroom' ? 15 : 7) * speedRatio + fovDelta;
+    if (gtaIntro.phase === 'diving') {
+      gtaIntro.diveFovPulse *= Math.exp(-8 * rawDt);
+    } else if (gtaIntro.diveFovPulse !== 0) {
+      gtaIntro.diveFovPulse = 0;
+    }
+
+    const metaForCam = getVehicleTelemetryMeta();
+    const fovSpan = !currentActiveV || mountedKey === 'showroom'
+      ? 6
+      : metaForCam.vehicleCategory === 'plane'
+        ? 22
+        : metaForCam.vehicleCategory === 'car'
+          ? 19
+          : metaForCam.vehicleCategory === 'scooter'
+            ? 15
+            : 13;
+    const brakeFov = lastVehicleState?.isBraking && currentSpeed > 2 ? -2.5 * speedRatio : 0;
+    const targetFov =
+      BASE_FOV +
+      fovSpan * Math.pow(speedRatio, 1.35) +
+      brakeFov +
+      fovDelta +
+      gtaIntro.diveFovPulse;
     if (Math.abs(camera.fov - targetFov) > 0.05) {
       camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-6 * rawDt));
       camera.updateProjectionMatrix();
     }
 
-    if (cameraMode === 'follow') {
+    if (gtaIntro.phase === 'loading') {
+      // 加载期间镜头高空缓慢巡航俯瞰成都全景
+      const t = performance.now() * 0.00018;
+      camera.position.set(Math.sin(t) * 28, 205, 78 + Math.cos(t) * 14);
+      lookTarget.set(actorPos.x, actorPos.y + 4, actorPos.z);
+      camera.lookAt(lookTarget);
+    } else if (gtaIntro.phase === 'diving') {
+      // GTA V 经典三段式高空俯冲落地转场
+      gtaIntro.elapsed += rawDt;
+      const el = gtaIntro.elapsed;
+      const easeOutCubic = (x) => 1 - Math.pow(1 - THREE.MathUtils.clamp(x, 0, 1), 3);
+      const finalPos = desiredCamPos.copy(actorPos).add(followOffsetWalk);
+
+      if (el < 0.65) {
+        const p = easeOutCubic(el / 0.65);
+        camera.position.set(
+          THREE.MathUtils.lerp(gtaIntro.diveStartPos.x, actorPos.x, p),
+          THREE.MathUtils.lerp(gtaIntro.diveStartPos.y, 96, p),
+          THREE.MathUtils.lerp(gtaIntro.diveStartPos.z, actorPos.z + 38, p)
+        );
+      } else if (el < 1.30) {
+        if (gtaIntro.lastStep < 1) {
+          gtaIntro.lastStep = 1;
+          gtaIntro.diveFovPulse = 7;
+          gtaLoading.triggerDiveFlash();
+          playGtaDiveThump(1);
+        }
+        const p = easeOutCubic((el - 0.65) / 0.65);
+        camera.position.set(
+          actorPos.x,
+          THREE.MathUtils.lerp(96, 26, p),
+          THREE.MathUtils.lerp(actorPos.z + 38, actorPos.z + 14, p)
+        );
+      } else if (el < 2.25) {
+        if (gtaIntro.lastStep < 2) {
+          gtaIntro.lastStep = 2;
+          gtaIntro.diveFovPulse = 7;
+          gtaLoading.triggerDiveFlash();
+          playGtaDiveThump(2);
+        }
+        const p = easeOutCubic((el - 1.30) / 0.95);
+        camera.position.set(
+          THREE.MathUtils.lerp(actorPos.x, finalPos.x, p),
+          THREE.MathUtils.lerp(26, finalPos.y, p),
+          THREE.MathUtils.lerp(actorPos.z + 14, finalPos.z, p)
+        );
+      } else {
+        camera.position.copy(finalPos);
+        gtaIntro.phase = 'done';
+        gtaIntro.diveFovPulse = 0;
+        camera.fov = BASE_FOV;
+        camera.updateProjectionMatrix();
+        gtaLoading.revealHud();
+        worldAudio.start({ muted: sfx.muted || loadingBgm.muted });
+      }
+
+      lookTarget.set(actorPos.x, actorPos.y + modelCenterY, actorPos.z);
+      camera.lookAt(lookTarget);
+      controls.target.copy(lookTarget);
+    } else if (cameraMode === 'follow') {
+      camShakeApplied.set(0, 0, 0);
       const inShowroom = mountedKey === 'showroom' || vehicleShop.isInsideShowroom(actorPos);
+      let targetCamRoll = 0;
+      let camFollowRate = 6.5;
+
       if (currentActiveV) {
         const yaw = currentActiveV.getRotationY();
         const isCar =
@@ -1451,8 +1714,20 @@ function animate() {
           desiredCamPos.copy(actorPos).add(frontShowcaseOff);
         } else {
           const baseOff = mountedKey === 'whale_plane' ? followOffsetPlane : (isCar ? followOffsetCar : followOffsetBike);
-          const backOffset = baseOff.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw + Math.PI);
+          const backOffset = baseOff.clone();
+          if (mountedKey !== 'whale_plane' && actorAltitude > 0.25) {
+            backOffset.y += Math.min(1.4, actorAltitude * 0.22);
+            backOffset.z += Math.min(1.8, actorAltitude * 0.25);
+          }
+          if (lastIsBoosting) {
+            backOffset.z += 0.65;
+            camFollowRate = 4.8;
+          }
+          backOffset.applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw + Math.PI);
           desiredCamPos.copy(actorPos).add(backOffset);
+
+          const maxRoll = (lastVehicleState?.isDrifting || mountedKey === 'whale_plane') ? 0.06 : 0.035;
+          targetCamRoll = THREE.MathUtils.clamp(-steerAngle * 0.12 * (0.3 + speedRatio * 0.7), -maxRoll, maxRoll);
         }
       } else {
         desiredCamPos.copy(actorPos).add(inShowroom ? followOffsetShowroom : followOffsetWalk);
@@ -1463,26 +1738,53 @@ function animate() {
         desiredCamPos.z = Math.max(desiredCamPos.z, b.minZ + 0.6);
         desiredCamPos.y = Math.min(desiredCamPos.y, VEHICLE_SHOP_CONFIG.h - 0.8);
       }
-      camera.position.lerp(desiredCamPos, 1 - Math.exp(-6.5 * rawDt));
-
-      if (shakeTime > 0) {
-        shakeTime = Math.max(0, shakeTime - rawDt);
-        const mag = shakeTime * 0.55;
-        camera.position.x += (Math.random() - 0.5) * mag;
-        camera.position.y += (Math.random() - 0.5) * mag;
-      }
+      camera.position.lerp(desiredCamPos, 1 - Math.exp(-camFollowRate * rawDt));
+      camera.position.add(shakeOffset);
 
       const lookHeight = mountedKey === 'whale_plane' ? 1.35 : (currentActiveV ? 0.95 : modelCenterY);
       lookTarget.set(actorPos.x, actorPos.y + lookHeight, actorPos.z);
       camera.lookAt(lookTarget);
+      camRoll = THREE.MathUtils.lerp(camRoll, targetCamRoll, 1 - Math.exp(-7 * rawDt));
+      camera.rotateZ(camRoll + shakeRoll);
       controls.target.copy(lookTarget);
     } else if (cameraMode === 'free') {
+      camera.position.sub(camShakeApplied);
       lookTarget.set(actorPos.x, actorPos.y + (currentActiveV ? 0.95 : modelCenterY), actorPos.z);
       camera.position.add(lookTarget).sub(controls.target);
       controls.target.copy(lookTarget);
       controls.update();
+      camera.position.add(shakeOffset);
+      camShakeApplied.copy(shakeOffset);
     } else {
+      camera.position.sub(camShakeApplied);
       controls.update();
+      camera.position.add(shakeOffset);
+      camShakeApplied.copy(shakeOffset);
+    }
+
+    if (gtaIntro.phase === 'done') {
+      const meta = getVehicleTelemetryMeta();
+      const inShowroom = mountedKey === 'showroom' || vehicleShop.isInsideShowroom(actorPos);
+      const activeDriving = Boolean(currentActiveV && mountedKey !== 'showroom');
+
+      worldAudio.update(rawDt, {
+        speedRatio,
+        altitude: actorAltitude,
+        timeOfDay,
+        isMounted: activeDriving,
+        vehicleCategory: meta.vehicleCategory,
+        isWhalePlane: mountedKey === 'whale_plane',
+        inShowroom,
+      });
+
+      vehicleAudio.update(rawDt, {
+        ...(lastVehicleState || {}),
+        ...meta,
+        isMounted: activeDriving,
+        speed: currentSpeed,
+        speedRatio,
+        steerAngle,
+      });
     }
   } else {
     controls.update();

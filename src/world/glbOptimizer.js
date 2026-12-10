@@ -2,6 +2,48 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /**
+ * 分帧调度队列：避免首屏 20+ 个 GLB 下载完成瞬间在同一帧内同步执行几何体合并导致主线程卡顿
+ */
+const _glbTaskQueue = [];
+let _glbQueueScheduled = false;
+
+function _flushGlbTaskQueue() {
+  _glbQueueScheduled = false;
+  const start = typeof performance !== 'undefined' ? performance.now() : 0;
+  // 每帧最多执行 1~2 个任务（预算 ≤ 8ms），保证主线程流畅响应
+  while (_glbTaskQueue.length > 0) {
+    const fn = _glbTaskQueue.shift();
+    try {
+      fn();
+    } catch (err) {
+      console.error('[glbOptimizer] 分帧优化任务执行失败:', err);
+    }
+    if (typeof performance !== 'undefined' && performance.now() - start >= 8) {
+      break;
+    }
+  }
+  if (_glbTaskQueue.length > 0) {
+    _scheduleFlush();
+  }
+}
+
+function _scheduleFlush() {
+  if (_glbQueueScheduled) return;
+  _glbQueueScheduled = true;
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(_flushGlbTaskQueue);
+  } else {
+    setTimeout(_flushGlbTaskQueue, 0);
+  }
+}
+
+export function scheduleGlbTask(fn) {
+  if (typeof fn !== 'function') return;
+  _glbTaskQueue.push(fn);
+  _scheduleFlush();
+}
+
+/**
  * 将高开销的 MeshPhysicalMaterial 降级为 MeshStandardMaterial，
  * 消除 clearcoat / ior / specular 等片元着色器额外开销，同时完整保留 PBR 外观与自发光属性。
  */
@@ -49,34 +91,65 @@ function hasAnyTextureMap(mat) {
 }
 
 /**
- * 将单个网格的几何体烘焙至局部中心坐标系，并把纯色材质颜色写入顶点色，
- * 以便将多个无贴图纯色子网格安全合并为单一 BufferGeometry（大幅降低 Draw Calls）。
+ * 将属性安全转换为标准非交错 Float32BufferAttribute，避免 mergeAttributes 因数据类型不一致失败
+ */
+function toFloat32Attr(attr, itemSize) {
+  const count = attr.count;
+  const arr = new Float32Array(count * itemSize);
+  for (let i = 0; i < count; i++) {
+    arr[i * itemSize] = attr.getX(i);
+    if (itemSize >= 2) arr[i * itemSize + 1] = attr.getY(i);
+    if (itemSize >= 3) arr[i * itemSize + 2] = attr.getZ(i);
+  }
+  return new THREE.BufferAttribute(arr, itemSize);
+}
+
+/**
+ * 将单个网格的几何体烘焙至局部中心坐标系，并把纯色材质颜色写入顶点色。
+ * 保留索引缓冲（避免 toNonIndexed 造成 2~5 倍顶点膨胀），充分复用 GPU 顶点缓存。
  */
 function bakeGeometryWithVertexColor(rawGeo, localMatrix, color) {
-  const src = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+  const src = rawGeo.clone();
   src.applyMatrix4(localMatrix);
 
-  // 若存在负缩放镜像，翻转三角形绕序并重算法线，避免面片反面
-  if (localMatrix.determinant() < 0) {
-    const pos = src.attributes.position;
-    for (let i = 0; i < pos.count; i += 3) {
-      const x1 = pos.getX(i + 1), y1 = pos.getY(i + 1), z1 = pos.getZ(i + 1);
-      pos.setXYZ(i + 1, pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2));
-      pos.setXYZ(i + 2, x1, y1, z1);
+  const posAttr = src.attributes.position;
+  const count = posAttr.count;
+
+  // 统一构建索引数组（若原几何体无索引则生成顺序索引，确保 mergeGeometries 全程保留索引）
+  let indexArray;
+  if (src.index) {
+    const srcIdx = src.index;
+    const IndexCtor = count > 65535 ? Uint32Array : Uint16Array;
+    indexArray = new IndexCtor(srcIdx.count);
+    for (let i = 0; i < srcIdx.count; i++) {
+      indexArray[i] = srcIdx.getX(i);
     }
-    pos.needsUpdate = true;
+  } else {
+    const IndexCtor = count > 65535 ? Uint32Array : Uint16Array;
+    indexArray = new IndexCtor(count);
+    for (let i = 0; i < count; i++) {
+      indexArray[i] = i;
+    }
+  }
+
+  // 若存在负缩放镜像，在索引层翻转三角形绕序并重算法线，避免面片反面
+  if (localMatrix.determinant() < 0) {
+    for (let i = 0; i + 2 < indexArray.length; i += 3) {
+      const tmp = indexArray[i + 1];
+      indexArray[i + 1] = indexArray[i + 2];
+      indexArray[i + 2] = tmp;
+    }
+    src.setIndex(new THREE.BufferAttribute(indexArray, 1));
     src.computeVertexNormals();
   } else if (!src.attributes.normal) {
+    src.setIndex(new THREE.BufferAttribute(indexArray, 1));
     src.computeVertexNormals();
   }
 
-  const posAttr = src.attributes.position;
-  const normAttr = src.attributes.normal;
-  const count = posAttr.count;
-
   const clean = new THREE.BufferGeometry();
-  clean.setAttribute('position', posAttr.clone());
-  clean.setAttribute('normal', normAttr.clone());
+  clean.setAttribute('position', toFloat32Attr(src.attributes.position, 3));
+  clean.setAttribute('normal', toFloat32Attr(src.attributes.normal, 3));
+  clean.setIndex(new THREE.BufferAttribute(indexArray, 1));
 
   const existingColor = src.attributes.color;
   const colors = new Float32Array(count * 3);
@@ -106,7 +179,7 @@ function bakeGeometryWithVertexColor(rawGeo, localMatrix, color) {
 /**
  * 优化 GLB 场景节点，返回合并后的渲染部件列表：
  * - 自动将 MeshPhysicalMaterial 降级为 MeshStandardMaterial
- * - 将所有无贴图纯色子网格按“材质桶”烘焙顶点色并合并为极少量 BufferGeometry（通常 15~82 Draw Calls -> 3~6 Draw Calls）
+ * - 将所有无贴图纯色子网格按“材质桶”烘焙顶点色并保留索引合并为极少量 BufferGeometry（通常 15~82 Draw Calls -> 3~6 Draw Calls）
  * - 完整保留带贴图网格、自定义独立网格（如太古里曲面屏）以及昼夜自发光分组
  *
  * @param {THREE.Object3D} root - gltf.scene

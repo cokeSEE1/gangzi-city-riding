@@ -13,6 +13,7 @@ export class CatController {
     this.catModel = catModel;
     this.bounds = options.bounds ?? 37.15;
     this.colliders = options.colliders ?? [];
+    this.queryColliders = typeof options.queryColliders === 'function' ? options.queryColliders : null;
     this.getGroundHeight = typeof options.getGroundHeight === 'function' ? options.getGroundHeight : null;
     this.getExtraColliders = typeof options.getExtraColliders === 'function' ? options.getExtraColliders : null;
     this.catRadius = options.catRadius ?? 0.48;
@@ -146,7 +147,7 @@ export class CatController {
       }
     };
 
-    resolveColliderList(this.colliders);
+    resolveColliderList(this.queryColliders ? this.queryColliders(nextX, nextZ) : this.colliders);
     if (this.getExtraColliders) {
       resolveColliderList(this.getExtraColliders());
     }
@@ -160,7 +161,9 @@ export class CatController {
     this.catModel.position.x = nextX;
     this.catModel.position.z = nextZ;
 
-    const baseGround = this.getGroundHeight ? this.getGroundHeight(nextX, nextZ) : 0;
+    const baseGround = this.getGroundHeight
+      ? this.getGroundHeight(nextX, nextZ, this.catModel.position.y)
+      : 0;
     const groundHeight = Math.max(baseGround, standableHeight);
 
     this.currentSpeed = Math.hypot(this.velocity.x, this.velocity.z);

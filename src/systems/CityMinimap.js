@@ -1,7 +1,10 @@
+import { CHENGDU_DISTRICTS, CHENGDU_METRICS, getRiverCenterX } from '../world/ChengduLayout.js';
+import { CHENGDU_LANDMARKS } from '../config/world.config.js';
+
 /**
  * CityMinimap
  * 零外部依赖的半透明毛玻璃圆角城市小地图雷达
- * 实时绘制：十字街道与双环大道底图、4家品牌外卖店标点、金色小鱼干、双座驾、橙金取餐/翠绿送餐脉冲目标、刚子位置与朝向
+ * 支持成都 1000×1000m 大地图（五大片区、锦江 S 弯、天府/蜀都大道、一二环、10 大地标）与旧版 200×200 地图
  */
 export class CityMinimap {
   constructor(container, options = {}) {
@@ -201,50 +204,52 @@ export class CityMinimap {
     const half = span * 0.5;
 
     const bgGrad = ctx.createRadialGradient(cx, cy, 8, cx, cy, s * 0.65);
-    bgGrad.addColorStop(0, 'rgba(30, 48, 66, 0.52)');
-    bgGrad.addColorStop(1, 'rgba(15, 23, 42, 0.18)');
+    bgGrad.addColorStop(0, 'rgba(30, 48, 66, 0.56)');
+    bgGrad.addColorStop(1, 'rgba(15, 23, 42, 0.22)');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, s, s);
 
-    // 内环与外环道路（适配 200x200 双环大城市）
-    const pInner = this._worldToCanvas(-32, -32);
-    const pInner2 = this._worldToCanvas(32, 32);
-    const pOuter = this._worldToCanvas(-66, -66);
-    const pOuter2 = this._worldToCanvas(66, 66);
+    if (this.world?.mapType === 'chengdu') {
+      this._bakeChengduStaticLayer(ctx, cx, cy);
+    } else {
+      // 旧版 200x200 双环大城市底图
+      const pInner = this._worldToCanvas(-32, -32);
+      const pInner2 = this._worldToCanvas(32, 32);
+      const pOuter = this._worldToCanvas(-66, -66);
+      const pOuter2 = this._worldToCanvas(66, 66);
 
-    ctx.save();
-    this._roundRectPath(ctx, pOuter.x, pOuter.y, pOuter2.x - pOuter.x, pOuter2.y - pOuter.y, 10);
-    ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
-    ctx.lineWidth = 4.5;
-    ctx.stroke();
+      ctx.save();
+      this._roundRectPath(ctx, pOuter.x, pOuter.y, pOuter2.x - pOuter.x, pOuter2.y - pOuter.y, 10);
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
 
-    this._roundRectPath(ctx, pInner.x, pInner.y, pInner2.x - pInner.x, pInner2.y - pInner.y, 6);
-    ctx.strokeStyle = 'rgba(226, 232, 240, 0.30)';
-    ctx.lineWidth = 4.5;
-    ctx.stroke();
+      this._roundRectPath(ctx, pInner.x, pInner.y, pInner2.x - pInner.x, pInner2.y - pInner.y, 6);
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.30)';
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
 
-    // 十字主干道
-    ctx.strokeStyle = 'rgba(226, 232, 240, 0.32)';
-    ctx.lineWidth = 5.5;
-    ctx.beginPath();
-    ctx.moveTo(cx, pOuter.y);
-    ctx.lineTo(cx, pOuter2.y);
-    ctx.moveTo(pOuter.x, cy);
-    ctx.lineTo(pOuter2.x, cy);
-    ctx.stroke();
-    ctx.restore();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.32)';
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, pOuter.y);
+      ctx.lineTo(cx, pOuter2.y);
+      ctx.moveTo(pOuter.x, cy);
+      ctx.lineTo(pOuter2.x, cy);
+      ctx.stroke();
+      ctx.restore();
 
-    // 中心环形广场
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, 9.5, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.24)';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(52, 211, 153, 0.26)';
-    ctx.fill();
-    ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 9.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.24)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.26)';
+      ctx.fill();
+      ctx.restore();
+    }
 
     // 4 家品牌外卖店固定地标点
     const brandColors = {
@@ -282,6 +287,105 @@ export class CityMinimap {
     }
 
     this._staticCanvas = offscreen;
+  }
+
+  _bakeChengduStaticLayer(ctx, cx, cy) {
+    const m = CHENGDU_METRICS;
+    const pTopLeft = this._worldToCanvas(-m.bounds, -m.bounds);
+    const pBotRight = this._worldToCanvas(m.bounds, m.bounds);
+    const pN = this._worldToCanvas(-m.bounds, -150);
+    const pS = this._worldToCanvas(-m.bounds, 145);
+    const pCenterTL = this._worldToCanvas(-132, -132);
+    const pCenterBR = this._worldToCanvas(132, 132);
+
+    // 1. 成都五大片区柔和色块
+    ctx.save();
+    ctx.fillStyle = CHENGDU_DISTRICTS.north.mapTint;
+    ctx.fillRect(pTopLeft.x, pTopLeft.y, pBotRight.x - pTopLeft.x, pN.y - pTopLeft.y);
+    ctx.fillStyle = CHENGDU_DISTRICTS.south.mapTint;
+    ctx.fillRect(pTopLeft.x, pS.y, pBotRight.x - pTopLeft.x, pBotRight.y - pS.y);
+    ctx.fillStyle = CHENGDU_DISTRICTS.west.mapTint;
+    ctx.fillRect(pTopLeft.x, pN.y, pCenterTL.x - pTopLeft.x, pS.y - pN.y);
+    ctx.fillStyle = CHENGDU_DISTRICTS.east.mapTint;
+    ctx.fillRect(pCenterBR.x, pN.y, pBotRight.x - pCenterBR.x, pS.y - pN.y);
+    ctx.fillStyle = CHENGDU_DISTRICTS.center.mapTint;
+    ctx.fillRect(pCenterTL.x, pCenterTL.y, pCenterBR.x - pCenterTL.x, pCenterBR.y - pCenterTL.y);
+    ctx.restore();
+
+    // 2. 锦江 S 弯水系
+    ctx.save();
+    ctx.beginPath();
+    for (let z = -m.bounds; z <= m.bounds; z += 25) {
+      const pt = this._worldToCanvas(getRiverCenterX(z), z);
+      if (z === -m.bounds) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    }
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. 道路骨架：外围次干道 (±380)、二环高架 (±260)、一环路 (±140)、天府/蜀都十字主轴
+    const pInner1 = this._worldToCanvas(-m.innerRing, -m.innerRing);
+    const pInner2 = this._worldToCanvas(m.innerRing, m.innerRing);
+    const pVia1 = this._worldToCanvas(-m.viaductRing, -m.viaductRing);
+    const pVia2 = this._worldToCanvas(m.viaductRing, m.viaductRing);
+    const pOut1 = this._worldToCanvas(-380, -380);
+    const pOut2 = this._worldToCanvas(380, 380);
+
+    ctx.save();
+    this._roundRectPath(ctx, pOut1.x, pOut1.y, pOut2.x - pOut1.x, pOut2.y - pOut1.y, 6);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // 二环高架（淡琥珀高亮线）
+    this._roundRectPath(ctx, pVia1.x, pVia1.y, pVia2.x - pVia1.x, pVia2.y - pVia1.y, 7);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.58)';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    // 一环路
+    this._roundRectPath(ctx, pInner1.x, pInner1.y, pInner2.x - pInner1.x, pInner2.y - pInner1.y, 5);
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.42)';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // 天府大道（南北）与蜀都大道（东西）
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.52)';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(cx, pTopLeft.y);
+    ctx.lineTo(cx, pBotRight.y);
+    ctx.moveTo(pTopLeft.x, cy);
+    ctx.lineTo(pBotRight.x, cy);
+    ctx.stroke();
+    ctx.restore();
+
+    // 4. 天府中心广场圆盘
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.8, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(254, 240, 138, 0.55)';
+    ctx.fill();
+    ctx.restore();
+
+    // 5. 10 大成都地标标点（P1 金色 / P2 天青 / P3 翠绿）
+    const priorityColors = { 1: '#facc15', 2: '#38bdf8', 3: '#34d399' };
+    for (const lm of CHENGDU_LANDMARKS) {
+      const lp = this._worldToCanvas(lm.x, lm.z);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(lp.x, lp.y, lm.priority === 1 ? 2.8 : 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = priorityColors[lm.priority] || '#e2e8f0';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   _worldToCanvas(wx, wz) {
